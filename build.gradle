@@ -124,8 +124,10 @@ tasks.register("serverLiveCheck", JavaExec) {
     outputs.upToDateWhen { false }
     systemProperty("voxelcore.live.holdSeconds",
             providers.systemProperty("voxelcore.live.holdSeconds").getOrElse("60"))
-    systemProperty("voxelcore.live.optimizePalette",
-            providers.systemProperty("voxelcore.live.optimizePalette").getOrElse("true"))
+    systemProperty("voxelcore.live.abRuns",
+            providers.systemProperty("voxelcore.live.abRuns").getOrElse("1"))
+    systemProperty("voxelcore.live.readyTarget",
+            providers.systemProperty("voxelcore.live.readyTarget").getOrElse("0"))
     args(
             tasks.named("jar", Jar).get().archiveFile.get().asFile.absolutePath,
             layout.buildDirectory.file("mc-cache/26.3-server.jar").get().asFile.absolutePath,
