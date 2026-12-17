@@ -99,6 +99,8 @@ public final class JfrRecorder {
             // the file even if the later stop() runs into a JFR repository
             // problem.
             active.dump(output);
+            System.err.println("[VoxelCore] JFR snapshot written: " + output
+                    + " bytes=" + (Files.exists(output) ? Files.size(output) : -1));
         } catch (Exception failure) {
             System.err.println("[VoxelCore] JFR snapshot failed for " + output
                     + ": " + failure);

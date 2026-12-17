@@ -404,6 +404,10 @@ public final class ChunkRunner {
                 log.println(line);
                 log.flush();
             }
+            // Snapshot the profile right here, while the JVM is still fully
+            // alive: dumping from a shutdown hook races with JFR's own
+            // shutdown and intermittently produced empty profiles.
+            dev.voxelcore.bootstrap.VoxelCoreAgent.dumpProfile();
             finished = true;
         }
     }
