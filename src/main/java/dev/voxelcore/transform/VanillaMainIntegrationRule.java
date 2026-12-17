@@ -6,7 +6,6 @@ import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassTransform;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -21,6 +20,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>This rule is shape-specific for Minecraft 26.3. If the target method is
  * missing or duplicated, the transformation is abandoned and the game fails to
  * start with an explicit message.</p>
+ *
+ * <p>Bytecode verification needs class hierarchy information that is not
+ * available while the game classes are still being loaded, so verification is
+ * performed by the shape check against the real client jar instead.</p>
  */
 public final class VanillaMainIntegrationRule implements ClassTransformRule {
     public static final String TARGET = "net/minecraft/client/main/Main";
@@ -72,11 +75,6 @@ public final class VanillaMainIntegrationRule implements ClassTransformRule {
                             + MAIN_DESCRIPTOR + " method, found " + matchingMethods.get());
         }
 
-        List<VerifyError> verificationErrors = classFile.verify(transformed);
-        if (!verificationErrors.isEmpty()) {
-            throw new IllegalStateException(
-                    "Minecraft main hook bytecode failed verification: " + verificationErrors);
-        }
         return transformed;
     }
 }

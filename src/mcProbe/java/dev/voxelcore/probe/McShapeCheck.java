@@ -3,6 +3,8 @@ package dev.voxelcore.probe;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassHierarchyResolver;
+import java.lang.classfile.ClassHierarchyResolver.ClassHierarchyInfo;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -61,13 +63,38 @@ public final class McShapeCheck {
                             + (transformed == null ? -1 : transformed.length));
         }
 
-        var errors = ClassFile.of().verify(transformed);
+        ClassHierarchyResolver resolver = jarHierarchyResolver(jar);
+        var errors = ClassFile.of().verify(transformed, resolver);
         if (!errors.isEmpty()) {
             throw new IllegalStateException("transformed Main failed verification: " + errors);
         }
 
         System.out.println("VOXELCORE_MC_SHAPE_OK bytes=" + original.length
                 + " -> " + transformed.length + " jar=" + jar.getFileName());
+    }
+
+    /**
+     * Resolves class hierarchy information for verification from the client
+     * jar itself, so verification works without the game on the class path.
+     */
+    private static ClassHierarchyResolver jarHierarchyResolver(Path jar) throws Exception {
+        ZipFile zip = new ZipFile(jar.toFile());
+        return ClassHierarchyResolver.ofResourceParsing(desc -> {
+            String name = desc.descriptorString();
+            if (name.startsWith("L") && name.endsWith(";")) {
+                name = name.substring(1, name.length() - 1);
+            }
+            ZipEntry entry = zip.getEntry(name + ".class");
+            if (entry == null) {
+                return null;
+            }
+            try {
+                return zip.getInputStream(entry);
+            } catch (Exception failure) {
+                throw new IllegalStateException(
+                        "cannot read class file for " + name, failure);
+            }
+        }).cached();
     }
 
     private static Path downloadClientJar(Path target) throws Exception {
