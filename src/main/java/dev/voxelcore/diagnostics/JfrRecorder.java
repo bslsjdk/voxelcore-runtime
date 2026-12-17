@@ -5,6 +5,7 @@ import jdk.jfr.Recording;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Objects;
 
 /**
@@ -47,8 +48,28 @@ public final class JfrRecorder {
                     "cannot open JFR destination " + normalized, failure);
         }
         recording.setToDisk(true);
+        // The default JFR configuration does not guarantee a CPU or allocation
+        // sampler on this JDK, so the events the hotspot report reads are
+        // enabled explicitly instead of relying on the defaults.
+        enable(recording, "jdk.ExecutionSample", Duration.ofMillis(10));
+        enable(recording, "jdk.NativeMethodSample", Duration.ofMillis(10));
+        enable(recording, "jdk.ObjectAllocationSample", null);
+        enable(recording, "jdk.GarbageCollection", null);
+        enable(recording, "jdk.GCPhasePause", null);
         recording.start();
         return new JfrRecorder(normalized, recording);
+    }
+
+    private static void enable(Recording recording, String event, Duration period) {
+        try {
+            var settings = recording.enable(event);
+            if (period != null) {
+                settings.withPeriod(period);
+            }
+        } catch (RuntimeException failure) {
+            System.err.println("[VoxelCore] JFR event " + event
+                    + " is unavailable: " + failure);
+        }
     }
 
     public Path output() {

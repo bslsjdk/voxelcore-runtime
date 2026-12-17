@@ -25,6 +25,16 @@ import java.util.concurrent.TimeUnit;
 public final class ServerLiveCheck {
     private static final long STARTUP_TIMEOUT_SECONDS = 300;
 
+    private static final String END_OF_STREAM = "\u0000VOXELCORE-EOF";
+
+    /**
+     * How long the server keeps ticking after startup before it is asked to
+     * stop. Sampling needs a window of real ticking to produce evidence; a
+     * server that is stopped the moment it reports Done yields almost no
+     * execution samples.
+     */
+    private static final long HOLD_SECONDS = Long.getLong("voxelcore.live.holdSeconds", 15L);
+
     private ServerLiveCheck() {
     }
 
@@ -82,21 +92,69 @@ public final class ServerLiveCheck {
         List<String> lines = new ArrayList<>();
         boolean sawEntry = false;
         boolean sawDone = false;
+        long stopAt = 0L;
 
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-             BufferedWriter writer = new BufferedWriter(
-                     new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8))) {
+        // A dedicated reader thread keeps the main loop free to enforce the
+        // sampling window: readLine() would otherwise block until the server
+        // happens to print something, and the delayed stop would never fire.
+        java.util.concurrent.BlockingQueue<String> queue =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        Thread pump = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(),
+                            StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    queue.put(line);
+                }
+            } catch (Exception ignored) {
+                // The stream closes when the process exits.
+            } finally {
+                queue.offer(END_OF_STREAM);
+            }
+        }, "VoxelCore-Server-Output");
+        pump.setDaemon(true);
+        pump.start();
+
+        try (BufferedWriter writer = new BufferedWriter(
+                new OutputStreamWriter(process.getOutputStream(),
+                        StandardCharsets.UTF_8))) {
             long deadline = System.nanoTime()
                     + Duration.ofSeconds(STARTUP_TIMEOUT_SECONDS).toNanos();
-            String line;
-            while ((line = reader.readLine()) != null) {
+            boolean streamEnded = false;
+            while (!streamEnded) {
+                String line = queue.poll(200, TimeUnit.MILLISECONDS);
+                if (line == null) {
+                    if (System.nanoTime() > deadline && !sawDone) {
+                        process.destroyForcibly();
+                        throw new IllegalStateException(
+                                "server did not reach Done within "
+                                        + STARTUP_TIMEOUT_SECONDS + " seconds");
+                    }
+                    if (sawDone && stopAt != 0L
+                            && System.nanoTime() >= stopAt) {
+                        stopAt = 0L;
+                        writer.write("stop");
+                        writer.newLine();
+                        writer.flush();
+                    }
+                    continue;
+                }
+                if (line == END_OF_STREAM) {
+                    streamEnded = true;
+                    continue;
+                }
                 lines.add(line);
                 if (line.contains("[VoxelCore] game entry reached")) {
                     sawEntry = true;
                 }
                 if (line.contains("Done (") && !sawDone) {
                     sawDone = true;
+                    stopAt = System.nanoTime()
+                            + Duration.ofSeconds(HOLD_SECONDS).toNanos();
+                }
+                if (sawDone && stopAt != 0L && System.nanoTime() >= stopAt) {
+                    stopAt = 0L;
                     writer.write("stop");
                     writer.newLine();
                     writer.flush();
