@@ -11,11 +11,10 @@ import java.util.Objects;
 /**
  * Records a JFR profile for the game process into a file.
  *
- * <p>Sampling is the only source of truth for which paths are hot, so the
- * recording is streamed to disk as it runs rather than kept in memory. A
- * disk-backed recording survives an abrupt JVM exit: JFR finalizes the file
- * itself during shutdown, so the profile is not lost if the game is killed
- * before a shutdown hook runs.</p>
+ * <p>Sampling is the only source of truth for which paths are hot. The
+ * recording is kept in memory and snapshotted to the destination file at
+ * shutdown: disk-streamed recordings intermittently failed to finalise in CI
+ * ("Missing chunkfile"), producing zero-byte profiles.</p>
  */
 public final class JfrRecorder {
     private final Path output;
@@ -41,13 +40,14 @@ public final class JfrRecorder {
 
         Recording recording = new Recording();
         recording.setName("voxelcore");
-        // No setDestination here: with a destination JFR streams completed
-        // chunks straight into the file and drops them from its repository, and
-        // the final write at stop() can then fail with "Missing chunkfile"
-        // (seen intermittently in CI, leaving a zero-byte profile). Instead the
-        // profile is snapshotted with dump(path) at a deterministic point and
-        // stop() just closes the recording.
-        recording.setToDisk(true);
+        // Keep the recording in memory and write it once with dump(path).
+        // Streaming to disk (setDestination / setToDisk) intermittently fails
+        // in CI with "Missing chunkfile ... is missing" when JFR finalises the
+        // file, which leaves a zero-byte profile. A short benchmark profile is
+        // only a few MB, so in-memory is the reliable option here; the
+        // snapshot is taken at shutdown, which the harness triggers with a
+        // clean "stop" command.
+        recording.setToDisk(false);
         // The default JFR configuration does not guarantee a CPU or allocation
         // sampler on this JDK, so the events the hotspot report reads are
         // enabled explicitly instead of relying on the defaults.
