@@ -38,6 +38,8 @@ public final class VoxelCoreAgent {
     private static volatile ClassLoader gameClassLoader;
     private static volatile ModuleRuntime moduleRuntime;
     private static volatile JfrRecorder jfrRecorder;
+    private static final String BRIDGE_RESOURCE =
+            "dev/voxelcore/bridge/GameEntry.class";
 
     private VoxelCoreAgent() {
     }
@@ -72,17 +74,18 @@ public final class VoxelCoreAgent {
     }
 
     /**
-     * Makes {@link GameEntry} visible from every class loader.
+     * Makes only the bridge class visible from every class loader.
      *
-     * <p>The injected game hook is called from inside the game's own class
-     * loader, which in the dedicated server bundler does not delegate to the
-     * application class loader that owns the agent classes. Appending the
-     * agent jar to the bootstrap search path solves that without touching the
-     * game's loader. Only the bridge class is loaded from there.</p>
+     * <p>The injected game hook runs inside the game's own class loader, which
+     * in the dedicated server bundler does not delegate to the application
+     * class loader that owns the agent classes. A tiny jar containing just
+     * {@code dev/voxelcore/bridge/GameEntry.class} is appended to the bootstrap
+     * search path. Only the bridge becomes bootstrap-visible, so the agent's
+     * own classes keep their single identity in the application loader.</p>
      */
     private static void appendBridgeToBootstrap(Instrumentation supplied) {
         try {
-            java.net.URL location = GameEntry.class
+            java.net.URL location = VoxelCoreAgent.class
                     .getProtectionDomain()
                     .getCodeSource()
                     .getLocation();
@@ -96,8 +99,30 @@ public final class VoxelCoreAgent {
                 // already visible to the system loader that owns the agent.
                 return;
             }
+
+            byte[] bridgeBytes;
+            try (java.io.InputStream in = VoxelCoreAgent.class.getClassLoader()
+                    .getResourceAsStream(BRIDGE_RESOURCE)) {
+                if (in == null) {
+                    throw new IllegalStateException(
+                            "bridge class bytes are missing from the agent jar");
+                }
+                bridgeBytes = in.readAllBytes();
+            }
+
+            java.nio.file.Path bridgeJar = java.nio.file.Files.createTempFile(
+                    "voxelcore-bridge", ".jar");
+            bridgeJar.toFile().deleteOnExit();
+            try (java.util.jar.JarOutputStream out =
+                         new java.util.jar.JarOutputStream(
+                                 java.nio.file.Files.newOutputStream(bridgeJar))) {
+                out.putNextEntry(new java.util.jar.JarEntry(BRIDGE_RESOURCE));
+                out.write(bridgeBytes);
+                out.closeEntry();
+            }
+
             supplied.appendToBootstrapClassLoaderSearch(
-                    new java.util.jar.JarFile(source));
+                    new java.util.jar.JarFile(bridgeJar.toFile()));
         } catch (Exception failure) {
             throw new IllegalStateException(
                     "cannot expose the VoxelCore bridge to the bootstrap class loader",
