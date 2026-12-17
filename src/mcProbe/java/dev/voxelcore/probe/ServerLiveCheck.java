@@ -131,6 +131,8 @@ public final class ServerLiveCheck {
         // With a ready target the run stops after a fixed amount of completed
         // chunk loads instead of a fixed wall-clock window.
         command.add("-Dvoxelcore.runner.readyTarget=" + readyTarget);
+        command.add("-Dvoxelcore.runner.movesTarget="
+                + Integer.getInteger("voxelcore.live.movesTarget", 0));
         command.add("-Dvoxelcore.runner.holdTicks=" + (holdSeconds * 20 - 100));
         command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
         command.add("-Dvoxelcore.optimize.palette=" + optimizePalette);
