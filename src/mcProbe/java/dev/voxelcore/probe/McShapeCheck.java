@@ -7,16 +7,9 @@ import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 
 import java.io.InputStream;
 import java.lang.classfile.ClassHierarchyResolver;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -31,38 +24,40 @@ import java.util.zip.ZipFile;
  * needs every referenced library type, which is not available outside a game
  * launch.</p>
  *
- * <p>Usage: {@code McShapeCheck [path/to/client.jar path/to/server.jar]}.
- * Without arguments the client and server jars are resolved from the official
- * Mojang version manifest and cached under {@code build/mc-cache}.</p>
+ * <p>Usage: {@code McShapeCheck [clientJar [serverJar]]}. Missing jars are
+ * resolved from the official Mojang version manifest and cached under
+ * {@code build/mc-cache}.</p>
  */
 public final class McShapeCheck {
-    private static final String VERSION = "26.3";
-    private static final String MANIFEST =
-            "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-    private static final Pattern CLIENT_URL = Pattern.compile(
-            "\"client\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\"\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
-    private static final Pattern SERVER_URL = Pattern.compile(
-            "\"server\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\"\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
+    private static final String VERSION = MinecraftJars.VERSION;
+    private static final String CLIENT_ENTRY = "net/minecraft/client/main/Main.class";
+    private static final String SERVER_ENTRY = "net/minecraft/server/Main.class";
 
     private McShapeCheck() {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length >= 2) {
-            checkClientJar(Path.of(args[0]).toAbsolutePath());
-            checkServerJar(Path.of(args[1]).toAbsolutePath());
-        } else {
-            Path cache = Path.of("build/mc-cache").toAbsolutePath();
-            checkClientJar(downloadClientJar(cache.resolve(VERSION + "-client.jar")));
-            checkServerJar(downloadServerJar(cache.resolve(VERSION + "-server.jar")));
-        }
+        Path cache = Path.of("build/mc-cache").toAbsolutePath();
+        Path clientJar = args.length > 0
+                ? Path.of(args[0]).toAbsolutePath()
+                : MinecraftJars.clientJar(cache);
+        Path serverJar = args.length > 1
+                ? Path.of(args[1]).toAbsolutePath()
+                : MinecraftJars.serverJar(cache);
+
+        checkClientJar(clientJar);
+        checkServerJar(serverJar);
         System.out.println("VOXELCORE_MC_SHAPE_OK version=" + VERSION);
     }
 
     private static void checkClientJar(Path jar) throws Exception {
-        byte[] original = readEntry(jar, "net/minecraft/client/main/Main.class");
-        if (original == null) {
-            throw new IllegalStateException("client jar has no Main class");
+        byte[] original;
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry entry = zip.getEntry(CLIENT_ENTRY);
+            if (entry == null) {
+                throw new IllegalStateException("client jar has no " + CLIENT_ENTRY);
+            }
+            original = zip.getInputStream(entry).readAllBytes();
         }
         checkEntry(jar, new VanillaMainIntegrationRule(lenientJarResolver(jar)),
                 original, false);
@@ -70,21 +65,20 @@ public final class McShapeCheck {
 
     private static void checkServerJar(Path jar) throws Exception {
         String innerJarPath = "META-INF/versions/" + VERSION + "/server-" + VERSION + ".jar";
-        byte[] original;
-        Path temp = null;
-        try (ZipFile outer = new ZipFile(jar.toFile())) {
-            ZipEntry innerJar = outer.getEntry(innerJarPath);
-            if (innerJar == null) {
-                throw new IllegalStateException("server jar has no " + innerJarPath);
-            }
-            temp = Files.createTempFile("voxelcore-server", ".jar");
-            Files.write(temp, outer.getInputStream(innerJar).readAllBytes());
-        }
+        Path temp = Files.createTempFile("voxelcore-server", ".jar");
         try {
+            try (ZipFile outer = new ZipFile(jar.toFile())) {
+                ZipEntry innerJar = outer.getEntry(innerJarPath);
+                if (innerJar == null) {
+                    throw new IllegalStateException("server jar has no " + innerJarPath);
+                }
+                Files.write(temp, outer.getInputStream(innerJar).readAllBytes());
+            }
+            byte[] original;
             try (ZipFile inner = new ZipFile(temp.toFile())) {
-                ZipEntry entry = inner.getEntry("net/minecraft/server/Main.class");
+                ZipEntry entry = inner.getEntry(SERVER_ENTRY);
                 if (entry == null) {
-                    throw new IllegalStateException("server jar has no Main class");
+                    throw new IllegalStateException("server jar has no " + SERVER_ENTRY);
                 }
                 original = inner.getInputStream(entry).readAllBytes();
             }
@@ -99,10 +93,8 @@ public final class McShapeCheck {
     }
 
     private static void checkEntry(
-            Path jar,
-            ClassTransformRule rule,
-            byte[] original,
-            boolean server) throws Exception {
+            Path jar, ClassTransformRule rule, byte[] original, boolean server)
+            throws Exception {
         if (hasCallbackReference(original)) {
             throw new IllegalStateException(
                     "unmodified entry already references the VoxelCore callback: " + rule.id());
@@ -126,16 +118,9 @@ public final class McShapeCheck {
                 + " jar=" + jar.getFileName() + (server ? " (bundled server)" : ""));
     }
 
-    private static byte[] readEntry(Path jar, String entryPath) throws Exception {
-        try (ZipFile outer = new ZipFile(jar.toFile())) {
-            ZipEntry entry = outer.getEntry(entryPath);
-            return entry == null ? null : outer.getInputStream(entry).readAllBytes();
-        }
-    }
-
-    private static ClassHierarchyResolver jarHierarchyResolver(Path jar) throws Exception {
+    private static ClassHierarchyResolver lenientJarResolver(Path jar) throws Exception {
         ZipFile zip = new ZipFile(jar.toFile());
-        return ClassHierarchyResolver.ofResourceParsing(desc -> {
+        ClassHierarchyResolver resolver = ClassHierarchyResolver.ofResourceParsing(desc -> {
             String name = desc.descriptorString();
             if (name.startsWith("L") && name.endsWith(";")) {
                 name = name.substring(1, name.length() - 1);
@@ -150,11 +135,8 @@ public final class McShapeCheck {
                 throw new IllegalStateException(
                         "cannot read class file for " + name, failure);
             }
-        }).orElse(ClassHierarchyResolver.defaultResolver()).cached();
-    }
-
-    private static ClassHierarchyResolver lenientJarResolver(Path jar) throws Exception {
-        return new LenientHierarchyResolver(jarHierarchyResolver(jar)).cached();
+        });
+        return new LenientHierarchyResolver(resolver).cached();
     }
 
     /**
@@ -232,79 +214,5 @@ public final class McShapeCheck {
 
     private static int u2(byte[] data, int offset) {
         return ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
-    }
-
-    private static Path downloadClientJar(Path target) throws Exception {
-        if (Files.isRegularFile(target) && Files.size(target) > 40_000_000L) {
-            return target;
-        }
-        return download(target, CLIENT_URL, "client");
-    }
-
-    private static Path downloadServerJar(Path target) throws Exception {
-        if (Files.isRegularFile(target) && Files.size(target) > 40_000_000L) {
-            return target;
-        }
-        return download(target, SERVER_URL, "server");
-    }
-
-    private static Path download(Path target, Pattern urlPattern, String kind)
-            throws Exception {
-        Files.createDirectories(target.getParent());
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(30))
-                .build();
-
-        String manifest = get(client, MANIFEST);
-        Matcher versionBlock = Pattern.compile(
-                "\\{\\s*\"id\"\\s*:\\s*\"" + Pattern.quote(VERSION)
-                        + "\"\\s*,[^{}]*\\}").matcher(manifest);
-        if (!versionBlock.find()) {
-            throw new IllegalStateException(
-                    "Minecraft " + VERSION + " is not listed in the official version manifest");
-        }
-        Matcher urlMatch = Pattern.compile("\"url\"\\s*:\\s*\"(https://[^\"]+)\"")
-                .matcher(versionBlock.group());
-        if (!urlMatch.find()) {
-            throw new IllegalStateException("version manifest entry has no metadata url");
-        }
-
-        String metadata = get(client, urlMatch.group(1));
-        Matcher jarUrl = urlPattern.matcher(metadata);
-        if (!jarUrl.find()) {
-            throw new IllegalStateException(
-                    "version metadata has no " + kind + " download url");
-        }
-        String url = jarUrl.group(1);
-        System.out.println("Downloading Minecraft " + VERSION + " " + kind
-                + " jar from " + url);
-
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofMinutes(5))
-                .GET()
-                .build();
-        HttpResponse<Path> response = client.send(
-                request, HttpResponse.BodyHandlers.ofFile(target));
-        if (response.statusCode() != 200) {
-            Files.deleteIfExists(target);
-            throw new IllegalStateException(kind + " jar download failed: HTTP "
-                    + response.statusCode());
-        }
-        return target;
-    }
-
-    private static String get(HttpClient client, String url) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(60))
-                .GET()
-                .build();
-        HttpResponse<String> response = client.send(
-                request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("request failed: HTTP " + response.statusCode()
-                    + " for " + url);
-        }
-        return response.body();
     }
 }

@@ -97,6 +97,22 @@ tasks.register("mcShapeCheck", JavaExec) {
     }
 }
 
+// Launches a real 26.3 dedicated server with the agent attached, then verifies
+// the entry hook ran inside the game process and a JFR profile was written.
+tasks.register("serverLiveCheck", JavaExec) {
+    dependsOn tasks.named("jar"),
+            tasks.named("mcProbeClasses"),
+            tasks.named("mcShapeCheck")
+    classpath = sourceSets.mcProbe.runtimeClasspath
+    mainClass = "dev.voxelcore.probe.ServerLiveCheck"
+    outputs.upToDateWhen { false }
+    args(
+            tasks.named("jar", Jar).get().archiveFile.get().asFile.absolutePath,
+            layout.buildDirectory.file("mc-cache/26.3-server.jar").get().asFile.absolutePath,
+            layout.buildDirectory.dir("server-live").get().asFile.absolutePath,
+            layout.buildDirectory.file("profiles/server-live.jfr").get().asFile.absolutePath)
+}
+
 // Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.
 tasks.named("test") {
     failOnNoDiscoveredTests = false
@@ -105,5 +121,6 @@ tasks.named("test") {
 tasks.named("check") {
     dependsOn tasks.named("coreChecks"),
             tasks.named("agentSmokeTest"),
-            tasks.named("mcShapeCheck")
+            tasks.named("mcShapeCheck"),
+            tasks.named("serverLiveCheck")
 }
