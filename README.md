@@ -2,56 +2,69 @@
 
 VoxelCore is a Java-first, startup-time injection loader and runtime enhancement framework for Minecraft Java Edition 26.3.
 
-**Status: architecture correction / research prototype.** The repository currently contains only this project overview. No injector, class transformer, module runtime, or Minecraft integration has been implemented yet. No performance improvement is claimed.
+**Status: first injection prototype committed; external CI has not yet returned a run result.** The loader now has a JVM `premain` entrypoint, a target-filtered transformation registry, an ordered rule pipeline, core invariant checks, and a separate-JVM bytecode transformation probe. No Minecraft class is transformed yet, and no performance improvement is claimed.
 
 ## What this project is
 
-VoxelCore is intended to enter the Minecraft JVM during startup, install a controlled class-transformation pipeline, and provide a runtime for independently managed enhancement modules.
+VoxelCore enters the Minecraft JVM during startup, installs a controlled class-transformation pipeline, and will provide a runtime for independently managed enhancement modules.
 
-It is **not** a mod downloader, a normal Fabric Mod, or a reimplementation of Minecraft. The goal is to enhance the existing game installed by the player. The repository will not bundle Minecraft binaries, assets, or copied game implementation.
+It is **not** a mod downloader, a normal Fabric Mod, or a reimplementation of Minecraft. The goal is to enhance the existing game installed by the player. This repository does not bundle Minecraft binaries, assets, or copied game implementation.
 
-## Proposed architecture
+## Current architecture
 
-1. **Bootstrap agent** — a small Java entrypoint loaded at JVM startup. The first prototype will evaluate the standard Java Instrumentation API and its `premain` entrypoint.
-2. **Transformation pipeline** — narrowly scoped, ordered class transformations with target filters, diagnostics, and failure isolation.
-3. **Runtime core** — Minecraft-independent module discovery, dependency validation, lifecycle, configuration, and telemetry.
-4. **Game integration** — version-specific adapters for Minecraft internals.
-5. **Loader interoperability** — measured compatibility with Fabric / NeoForge transformation systems. VoxelCore is not assumed to replace them.
+1. **Bootstrap agent** — `VoxelCoreAgent.premain` is called by the JVM when launched with `-javaagent`.
+2. **Transformation pipeline** — rules are explicitly registered by internal class name; rules for a class run in registration order.
+3. **Runtime core** — currently the registry and transformer boundary. Module discovery and lifecycle are not implemented yet.
+4. **Game integration** — version-specific Minecraft targets are not implemented.
+5. **Loader interoperability** — Fabric / NeoForge coexistence has not yet been verified.
 
-The Java agent approach is a prototype direction, not yet a proven compatibility claim. The first milestone must prove early startup injection and transformation on a standalone test JVM before Minecraft is involved.
+The initial implementation uses Java Instrumentation plus the JDK's `java.lang.classfile` API (available since Java 24), so the first transformation probe has no third-party bytecode-library dependency.
 
-## First milestones
+## Build and verify
 
-- [ ] Verify the Java agent starts before the application main method.
-- [ ] Verify a transformer receives a test class before class definition.
-- [ ] Transform a harmless test class and assert its observable behavior.
-- [ ] Test transformer ordering, error handling, and retransformation capabilities.
-- [ ] Launch an unchanged Minecraft 26.3 client with the bootstrap present and collect class-loader diagnostics.
-- [ ] Only then introduce a narrowly scoped Minecraft transformation.
+Install JDK 25 or newer, then run:
 
-## Current research baseline
+```sh
+./gradlew clean check build
+```
 
-| Component | Target |
-| --- | --- |
-| Minecraft | 26.3 |
-| Java | 25+ |
-| Initial injection mechanism | Java Instrumentation agent (to be validated) |
+The `check` task runs dependency-free core invariant checks and launches a child JVM with the generated agent JAR. The probe registers a test-only rule and verifies that the target class returns `INJECTED` instead of `ORIGINAL`.
+
+On Windows:
+
+```bat
+gradlew.bat clean check build
+```
+
+## Launching the agent
+
+The built JAR is an agent JAR with the `Premain-Class` manifest attribute. A Java application can be started with:
+
+```sh
+java -javaagent:build/libs/voxelcore-loader-0.1.0.jar -jar application.jar
+```
+
+This is currently a standalone JVM demonstration, not yet a ready-to-use Minecraft launcher profile. Do not add it to a live Minecraft installation until the separate-JVM probe and a no-modification game launch have both been verified.
+
+## Project layout
+
+- `src/main/java/dev/voxelcore/bootstrap`: JVM startup entrypoint.
+- `src/main/java/dev/voxelcore/transform`: rule contract, registry, and class transformer.
+- `src/test/java`: dependency-free invariant checks.
+- `src/agentProbe/java`: a child-JVM integration probe.
+- `docs/`: architecture decisions and transformation research.
 
 ## Engineering constraints
 
 - Understand the full class-loading and transformation chain before changing game bytecode.
-- Keep the bootstrap small and avoid loading Minecraft classes from the agent's own initialization path.
-- Transform only explicitly selected classes; unrelated classes must pass through unchanged.
-- Never assume a transformer can safely rewrite arbitrary classes or structural class members.
+- The bootstrap must not load Minecraft classes during its own initialization.
+- Unmatched classes must pass through unchanged.
+- If a rule in a multi-rule pipeline fails, the entire class transformation is abandoned; partial output is never returned.
 - Preserve a reference path and behavior-parity tests for every optimization.
 - Measure CPU time, allocations, frame-time percentiles, and GC effects.
-- Do not add native code, `Unsafe`, JVM-private APIs, or manual machine-code patching without a demonstrated bottleneck and a documented decision.
+- Do not add native code, `Unsafe`, JVM-private APIs, or manual machine-code patching without a demonstrated bottleneck.
 - Do not claim Fabric / NeoForge compatibility until coexistence has been tested against real launch configurations.
-
-## Build status
-
-Build files and implementation have not been committed yet. The project structure will be chosen around the actual bootstrap and transformation design, not around a normal Fabric Mod template.
 
 ## License
 
-A project-wide license has not been selected yet. The Gradle Wrapper's upstream license notices will be preserved if the wrapper is added.
+A project-wide license has not been selected yet. The Gradle Wrapper's upstream license notices are preserved.
