@@ -93,7 +93,7 @@ jobs:
           agent="$PWD/../build/libs/voxelcore-loader-0.1.0.jar"
           test -f "$agent"
           set +e
-          timeout --signal=TERM 300 java \
+          timeout --signal=TERM 150 java \
             -Xmx1G \
             -javaagent:"$agent" \
             -Dvoxelcore.jfr="$PWD/../build/profiles/server-live.jfr" \
@@ -114,7 +114,8 @@ jobs:
           set -euo pipefail
           jfr summary build/profiles/server-live.jfr | head -40
           jfr summary build/profiles/server-live.jfr > profile-summary.txt
-          grep -q 'voxelcore' profile-summary.txt
+          grep -q 'jdk.ExecutionSample' profile-summary.txt
+          grep -q 'jdk.ObjectAllocationSample' profile-summary.txt
 
       - name: Upload logs and profile
         if: always()
