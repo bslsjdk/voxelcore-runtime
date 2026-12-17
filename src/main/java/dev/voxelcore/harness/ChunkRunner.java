@@ -341,6 +341,7 @@ public final class ChunkRunner {
         if (!batchStarted) {
             batchStarted = true;
             batchStartNanos = System.nanoTime();
+            dev.voxelcore.diagnostics.BatchMarker.emit("batch-start");
             // Pick an origin where none of the batch is already loaded. A
             // previous run of the same JVM (or a warm world) can leave chunks
             // behind, and a batch that hits loaded chunks reports a fake
@@ -385,6 +386,7 @@ public final class ChunkRunner {
         }
         if (batchPending.isEmpty() || ticks >= batchTimeoutTicks) {
             double wall = (System.nanoTime() - batchStartNanos) / 1e9;
+            dev.voxelcore.diagnostics.BatchMarker.emit("batch-end");
             List<Long> lat = new ArrayList<>(batchLatencyNanos);
             java.util.Collections.sort(lat);
             double latP50 = lat.isEmpty() ? 0 : percentile(lat, 50) / 1e6;
@@ -392,10 +394,11 @@ public final class ChunkRunner {
             String line = String.format(Locale.ROOT,
                     PREFIX + "VOXELCORE_BATCH_SUMMARY queued=%d done=%d "
                             + "timedOut=%s wallSeconds=%.2f chunksPerSec=%.1f "
-                            + "latencyP50ms=%.1f latencyP95ms=%.1f ticks=%d",
+                            + "latencyP50ms=%.1f latencyP95ms=%.1f ticks=%d cpus=%d",
                     batchSize, batchDone, batchPending.isEmpty() ? "false" : "true",
                     wall, wall == 0 ? 0 : batchDone / wall,
-                    latP50, latP95, ticks);
+                    latP50, latP95, ticks,
+                    Runtime.getRuntime().availableProcessors());
             System.out.println(line);
             if (log != null) {
                 log.println(line);

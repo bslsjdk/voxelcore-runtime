@@ -56,6 +56,13 @@ public final class JfrRecorder {
         enable(recording, "jdk.ObjectAllocationSample", null);
         enable(recording, "jdk.GarbageCollection", null);
         enable(recording, "jdk.GCPhasePause", null);
+        // CPU load and lock/park events answer two questions that sampling
+        // alone cannot: is the machine actually saturated during a batch, and
+        // are workers idling in queues or monitors instead of computing.
+        enable(recording, "jdk.CPULoad", Duration.ofSeconds(1));
+        enable(recording, "jdk.ThreadCPULoad", Duration.ofSeconds(1));
+        enable(recording, "jdk.ThreadPark", Duration.ofMillis(10));
+        enable(recording, "jdk.JavaMonitorEnter", Duration.ofMillis(10));
         recording.start();
         return new JfrRecorder(normalized, recording);
     }
