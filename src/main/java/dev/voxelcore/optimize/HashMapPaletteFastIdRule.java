@@ -9,23 +9,20 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 /**
- * Adds a one-entry identity cache to {@code HashMapPalette#idFor}.
+ * Adds a verified one-entry id cache to {@code HashMapPalette#idFor}.
  *
- * <p>Sampling shows {@code HashMapPalette.idFor} is the single hottest frame
- * during chunk generation (~10% of all execution samples). The method hashes
- * the block state's identity, mixes the hash and linearly probes a small
- * table on every single block write. Chunk generation writes long runs of the
- * same block state, so a last-value cache turns most of those lookups into one
- * reference comparison.</p>
+ * <p>Sampling shows {@code HashMapPalette.idFor} is one of the hottest frames
+ * during chunk generation. The method hashes the block state's identity, mixes
+ * the hash and linearly probes a small table on every single block write.
+ * Chunk generation writes long runs of the same block state, so remembering the
+ * last id turns most of those lookups into one table read.</p>
  *
- * <p>The original method is renamed to a private {@code idFor$voxelcore} and a
- * new public {@code idFor} overrides the {@code Palette} interface method. The
- * new body is generated from scratch with its own stack map frame, so no frame
- * recomputation (and therefore no game class hierarchy lookup) is needed.</p>
- *
- * <p>Correctness: the cache is a pure memo of the original method's last
- * result, keyed by object identity. The original method is still the only
- * thing that touches the palette, and every cache miss delegates to it.</p>
+ * <p>Correctness: only the integer id is cached, and a hit is confirmed against
+ * the live palette map with {@code values.byId(lastId) == value}. That makes
+ * the cache immune to palette re-reads (which {@code clear()} the map), to
+ * palette growth, and to torn reads of a second field from another thread. Any
+ * doubt falls back to the original method, which stays the only thing that
+ * mutates the palette.</p>
  */
 public final class HashMapPaletteFastIdRule implements ClassTransformRule {
     public static final String TARGET = "net/minecraft/world/level/chunk/HashMapPalette";
@@ -34,8 +31,10 @@ public final class HashMapPaletteFastIdRule implements ClassTransformRule {
     private static final String ID_FOR_DESC =
             "(Ljava/lang/Object;Lnet/minecraft/world/level/chunk/PaletteResize;)I";
     private static final String ORIGINAL = "idFor$voxelcore";
-    private static final String LAST_KEY = "voxelcore$lastKey";
     private static final String LAST_ID = "voxelcore$lastId";
+    private static final String VALUES = "values";
+    private static final String VALUES_DESC =
+            "Lnet/minecraft/util/CrudeIncrementalIntIdentityHashBiMap;";
 
     @Override
     public String id() {
@@ -75,36 +74,42 @@ public final class HashMapPaletteFastIdRule implements ClassTransformRule {
 
             @Override
             public void visitEnd() {
-                super.visitField(Opcodes.ACC_PRIVATE, LAST_KEY,
-                        "Ljava/lang/Object;", null, null).visitEnd();
                 super.visitField(Opcodes.ACC_PRIVATE, LAST_ID,
                         "I", null, null).visitEnd();
 
                 MethodVisitor mv = super.visitMethod(
                         Opcodes.ACC_PUBLIC, ID_FOR, ID_FOR_DESC, null, null);
                 mv.visitCode();
-                // if (this.lastKey == arg) return this.lastId;
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitFieldInsn(Opcodes.GETFIELD, TARGET, LAST_KEY,
-                        "Ljava/lang/Object;");
-                mv.visitVarInsn(Opcodes.ALOAD, 1);
-                Label miss = new Label();
-                mv.visitJumpInsn(Opcodes.IF_ACMPNE, miss);
+                // int id = this.voxelcore$lastId;
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitFieldInsn(Opcodes.GETFIELD, TARGET, LAST_ID, "I");
+                mv.visitVarInsn(Opcodes.ISTORE, 3);
+                // if (value != null && this.values.byId(id) == value) return id;
+                Label miss = new Label();
+                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitJumpInsn(Opcodes.IFNULL, miss);
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, TARGET, VALUES, VALUES_DESC);
+                mv.visitVarInsn(Opcodes.ILOAD, 3);
+                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL,
+                        "net/minecraft/util/CrudeIncrementalIntIdentityHashBiMap",
+                        "byId", "(I)Ljava/lang/Object;", false);
+                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitJumpInsn(Opcodes.IF_ACMPNE, miss);
+                mv.visitVarInsn(Opcodes.ILOAD, 3);
                 mv.visitInsn(Opcodes.IRETURN);
                 mv.visitLabel(miss);
-                mv.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+                mv.visitFrame(Opcodes.F_FULL, 4, new Object[]{
+                        TARGET,
+                        "Ljava/lang/Object;",
+                        "Lnet/minecraft/world/level/chunk/PaletteResize;",
+                        Opcodes.INTEGER}, 0, null);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 1);
                 mv.visitVarInsn(Opcodes.ALOAD, 2);
                 mv.visitMethodInsn(Opcodes.INVOKESPECIAL, TARGET, ORIGINAL,
                         ID_FOR_DESC, false);
                 mv.visitVarInsn(Opcodes.ISTORE, 3);
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitVarInsn(Opcodes.ALOAD, 1);
-                mv.visitFieldInsn(Opcodes.PUTFIELD, TARGET, LAST_KEY,
-                        "Ljava/lang/Object;");
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ILOAD, 3);
                 mv.visitFieldInsn(Opcodes.PUTFIELD, TARGET, LAST_ID, "I");
