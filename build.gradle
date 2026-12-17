@@ -44,7 +44,7 @@ sourceSets {
 
     mcProbe {
         java.srcDir "src/mcProbe/java"
-        compileClasspath += sourceSets.main.output
+        compileClasspath += sourceSets.main.output + configurations.runtimeClasspath
         runtimeClasspath += output + compileClasspath + configurations.runtimeClasspath
     }
 }
