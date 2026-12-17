@@ -41,12 +41,12 @@ public final class JfrRecorder {
 
         Recording recording = new Recording();
         recording.setName("voxelcore");
-        try {
-            recording.setDestination(normalized);
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "cannot open JFR destination " + normalized, failure);
-        }
+        // No setDestination here: with a destination JFR streams completed
+        // chunks straight into the file and drops them from its repository, and
+        // the final write at stop() can then fail with "Missing chunkfile"
+        // (seen intermittently in CI, leaving a zero-byte profile). Instead the
+        // profile is snapshotted with dump(path) at a deterministic point and
+        // stop() just closes the recording.
         recording.setToDisk(true);
         // The default JFR configuration does not guarantee a CPU or allocation
         // sampler on this JDK, so the events the hotspot report reads are
@@ -92,18 +92,27 @@ public final class JfrRecorder {
             return;
         }
         stopped = true;
+        Recording active = recording;
+        recording = null;
         try {
-            recording.stop();
+            // Snapshot first: this serialises everything collected so far into
+            // the file even if the later stop() runs into a JFR repository
+            // problem.
+            active.dump(output);
         } catch (Exception failure) {
-            throw new IllegalStateException(
-                    "failed to finish JFR profile " + output, failure);
+            System.err.println("[VoxelCore] JFR snapshot failed for " + output
+                    + ": " + failure);
+        }
+        try {
+            active.stop();
+        } catch (Exception failure) {
+            System.err.println("[VoxelCore] JFR stop reported an error: " + failure);
         } finally {
             try {
-                recording.close();
+                active.close();
             } catch (Exception ignored) {
-                // The destination file has already been finalized by stop().
+                // The snapshot file is already on disk.
             }
-            recording = null;
         }
     }
 }
