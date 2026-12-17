@@ -37,6 +37,7 @@ public final class JfrHotspots {
         Map<String, Integer> byTopFrame = new HashMap<>();
         Map<String, Integer> byGameFrame = new HashMap<>();
         Map<String, Long> allocationByClass = new HashMap<>();
+        Map<String, Long> allocationByFrame = new HashMap<>();
         int samples = 0;
         long allocationBytes = 0;
 
@@ -50,6 +51,21 @@ public final class JfrHotspots {
                         String className = event.getClass("objectClass").getName();
                         allocationByClass.merge(className, weight, Long::sum);
                         allocationBytes += weight;
+                        RecordedStackTrace allocTrace = event.getStackTrace();
+                        if (allocTrace != null && !allocTrace.getFrames().isEmpty()) {
+                            // Walk to the first game frame: that is the code
+                            // actually responsible for the allocation, not the
+                            // JVM plumbing that triggered the sample.
+                            String responsible = frameName(allocTrace.getFrames().get(0));
+                            for (RecordedFrame frame : allocTrace.getFrames()) {
+                                String name = frameName(frame);
+                                if (name.contains(GAME_PACKAGE)) {
+                                    responsible = name;
+                                    break;
+                                }
+                            }
+                            allocationByFrame.merge(responsible, weight, Long::sum);
+                        }
                     } catch (RuntimeException ignored) {
                         // A truncated or old event must not break the report.
                     }
@@ -83,6 +99,7 @@ public final class JfrHotspots {
         printTop("top frames", byTopFrame, samples, 15);
         printTop("game frames", byGameFrame, samples, 15);
         printAllocations(allocationByClass, allocationBytes);
+        printAllocationFrames(allocationByFrame, allocationBytes);
     }
 
     private static void printTop(
@@ -104,6 +121,18 @@ public final class JfrHotspots {
         entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
         System.out.println("--- allocation samples ---");
         System.out.println("VOXELCORE_JFR_ALLOC totalBytes=" + totalBytes);
+        for (int i = 0; i < Math.min(15, entries.size()); i++) {
+            Map.Entry<String, Long> entry = entries.get(i);
+            double share = totalBytes == 0 ? 0 : entry.getValue() * 100.0 / totalBytes;
+            System.out.printf("#%02d %5.1f%% (%d bytes) %s%n",
+                    i + 1, share, entry.getValue(), entry.getKey());
+        }
+    }
+
+    private static void printAllocationFrames(Map<String, Long> byFrame, long totalBytes) {
+        List<Map.Entry<String, Long>> entries = new ArrayList<>(byFrame.entrySet());
+        entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+        System.out.println("--- allocation sites (first game frame) ---");
         for (int i = 0; i < Math.min(15, entries.size()); i++) {
             Map.Entry<String, Long> entry = entries.get(i);
             double share = totalBytes == 0 ? 0 : entry.getValue() * 100.0 / totalBytes;
