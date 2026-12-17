@@ -123,9 +123,11 @@
 4. **A/B**：同一台机器、同一 `-Xmx`、同一种子、同一跑图路线，比较 p50/p95/p99、分配速率、最长停顿。
 5. **不达标就回滚**，别硬撑。
 
-## 当前采样结论（2026-12-17，CI run 50086890469）
+## 当前采样结论（2026-12-17，CI run 50088933336）
 
-- 服务端跑图 60s，1706 个 ExecutionSample，p50 tick 稳定在 ~2.9ms。
+- 服务端跑图：`ChunkRunner` 从服务端线程驱动 FORCED ticket 螺旋推进，60s / 1100 tick / 110 次移动，1552 个 ExecutionSample。
+- tick 分布：p50=1.84ms，p95=8.52ms，p99=17.53ms，max=52.18ms（`-Xmx1G`，视距 4，radius=6，keep=8）。
+- 已排除“需要无头客户端”的假设：服务端侧 ticket 驱动足以复现区块生成/加载压力。
 - 第一热点：`HashMapPalette.idFor` 10.5% → **B1**（调色板查表）。
 - 第二梯队：`LevelChunkSection.isRandomlyTickingFluids`、`ZeroBitStorage.unpack`、`SimpleBitStorage.get`、`getBlockState` → **B1 位解包 + B5 向量化候选**。
 - `GenerationChunkHolder.getPersistedStatus`、`getChunkIfPresentUnchecked` → 区块状态机查表，**B3 调度/缓存**候选。
