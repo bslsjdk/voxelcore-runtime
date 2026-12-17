@@ -3,6 +3,7 @@ package dev.voxelcore.bootstrap;
 import dev.voxelcore.bridge.GameEntry;
 import dev.voxelcore.diagnostics.JfrRecorder;
 import dev.voxelcore.harness.ChunkRunner;
+import dev.voxelcore.optimize.HashMapPaletteFastIdRule;
 import dev.voxelcore.runtime.module.ModuleRuntime;
 import dev.voxelcore.transform.FabricKnotIntegrationRule;
 import dev.voxelcore.transform.ServerTickHookRule;
@@ -62,6 +63,10 @@ public final class VoxelCoreAgent {
             TRANSFORMS.register(new VanillaMainIntegrationRule());
             TRANSFORMS.register(new VanillaServerMainIntegrationRule());
             TRANSFORMS.register(new ServerTickHookRule());
+            if (Boolean.parseBoolean(
+                    System.getProperty("voxelcore.optimize.palette", "true"))) {
+                TRANSFORMS.register(new HashMapPaletteFastIdRule());
+            }
             TRANSFORMS.register(new FabricKnotIntegrationRule());
             suppliedInstrumentation.addTransformer(
                     new VoxelCoreTransformer(TRANSFORMS),

@@ -3,6 +3,8 @@ package dev.voxelcore.probe;
 import dev.voxelcore.api.transform.ClassTransformRule;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
+import dev.voxelcore.optimize.HashMapPaletteFastIdRule;
+import org.objectweb.asm.ClassReader;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,6 +46,7 @@ public final class McShapeCheck {
 
         checkClientJar(clientJar);
         checkServerJar(serverJar);
+        checkPaletteRule(serverJar);
         System.out.println("VOXELCORE_MC_SHAPE_OK version=" + VERSION);
     }
 
@@ -82,6 +85,51 @@ public final class McShapeCheck {
         } finally {
             Files.deleteIfExists(temp);
         }
+    }
+
+    /**
+     * Applies the palette fast-path rule to the real 26.3 HashMapPalette and
+     * checks the result structurally: the original idFor body is renamed, the
+     * cache fields exist, and ASM can re-parse the produced class file.
+     */
+    private static void checkPaletteRule(Path serverJar) throws Exception {
+        String innerJarPath = "META-INF/versions/" + VERSION + "/server-" + VERSION + ".jar";
+        String paletteEntry = "net/minecraft/world/level/chunk/HashMapPalette.class";
+        byte[] original;
+        Path temp = Files.createTempFile("voxelcore-palette", ".jar");
+        try {
+            try (ZipFile outer = new ZipFile(serverJar.toFile())) {
+                Files.write(temp, outer.getInputStream(outer.getEntry(innerJarPath)).readAllBytes());
+            }
+            try (ZipFile inner = new ZipFile(temp.toFile())) {
+                original = inner.getInputStream(inner.getEntry(paletteEntry)).readAllBytes();
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+
+        byte[] transformed = new HashMapPaletteFastIdRule().transform(original);
+        if (transformed == null || transformed.length <= original.length) {
+            throw new IllegalStateException(
+                    "palette rule did not grow the class: sizes " + original.length
+                            + " -> " + (transformed == null ? -1 : transformed.length));
+        }
+        String text = new String(transformed, StandardCharsets.ISO_8859_1);
+        for (String required : new String[]{
+                "idFor$voxelcore", "voxelcore$lastKey", "voxelcore$lastId"}) {
+            if (!text.contains(required)) {
+                throw new IllegalStateException(
+                        "transformed palette is missing " + required);
+            }
+        }
+        // Re-parsing catches a malformed constant pool or method body before
+        // the game ever loads the class.
+        new ClassReader(transformed).accept(
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                }, 0);
+        System.out.println("VOXELCORE_MC_SHAPE_PALETTE_OK rule="
+                + new HashMapPaletteFastIdRule().id()
+                + " bytes=" + original.length + " -> " + transformed.length);
     }
 
     private static void checkEntry(
