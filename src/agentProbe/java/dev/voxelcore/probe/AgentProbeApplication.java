@@ -1,7 +1,9 @@
 package dev.voxelcore.probe;
 
+import dev.voxelcore.api.transform.ClassTransformRule;
+import dev.voxelcore.api.module.VoxelCoreModule;
 import dev.voxelcore.bootstrap.VoxelCoreAgent;
-import dev.voxelcore.transform.ClassTransformRule;
+
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.instruction.ConstantInstruction;
@@ -58,6 +60,11 @@ public final class AgentProbeApplication {
         require(VoxelCoreAgent.loadedModuleCount() == 1,
                 "the probe module JAR must be discovered and initialized");
 
+        ClassLoader moduleLoader = VoxelCoreAgent.moduleClassLoader();
+        require(moduleLoader != null, "the module class loader must be retained");
+        require(moduleLoader.loadClass(VoxelCoreModule.class.getName()) == VoxelCoreModule.class,
+                "module and agent must share one VoxelCore API class identity");
+
         Class<?> target = Class.forName(
                 "dev.voxelcore.probe.ModuleTarget",
                 true,
@@ -102,7 +109,8 @@ public final class AgentProbeApplication {
 
             List<VerifyError> errors = classFile.verify(transformed);
             if (!errors.isEmpty()) {
-                throw new IllegalStateException("transformed probe class failed verification: " + errors);
+                throw new IllegalStateException(
+                        "transformed probe class failed verification: " + errors);
             }
             return transformed;
         }

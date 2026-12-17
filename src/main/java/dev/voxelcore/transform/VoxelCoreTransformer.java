@@ -1,5 +1,7 @@
 package dev.voxelcore.transform;
 
+import dev.voxelcore.api.transform.ClassTransformRule;
+
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
 import java.util.List;

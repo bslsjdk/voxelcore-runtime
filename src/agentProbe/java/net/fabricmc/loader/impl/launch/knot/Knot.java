@@ -13,5 +13,14 @@ public final class Knot {
         public FakeGameClassLoader(ClassLoader parent) {
             super(parent);
         }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith("dev.voxelcore.api.")) {
+                throw new ClassNotFoundException(
+                        "test fixture deliberately blocks parent API lookup: " + name);
+            }
+            return super.loadClass(name, resolve);
+        }
     }
 }

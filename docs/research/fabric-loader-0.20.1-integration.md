@@ -9,6 +9,7 @@ Pinned source references:
 - `Knot.java`: https://github.com/FabricMC/fabric-loader/blob/0.20.1/src/main/java/net/fabricmc/loader/impl/launch/knot/Knot.java
 - `KnotClassDelegate.java`: https://github.com/FabricMC/fabric-loader/blob/0.20.1/src/main/java/net/fabricmc/loader/impl/launch/knot/KnotClassDelegate.java
 - `KnotClassLoader.java`: https://github.com/FabricMC/fabric-loader/blob/0.20.1/src/main/java/net/fabricmc/loader/impl/launch/knot/KnotClassLoader.java
+- `MinecraftGameProvider.java`: https://github.com/FabricMC/fabric-loader/blob/0.20.1/minecraft/src/main/java/net/fabricmc/loader/impl/game/minecraft/MinecraftGameProvider.java
 
 ## Verified launch sequence
 
@@ -35,18 +36,29 @@ In `KnotClassDelegate`, the class loading path is:
 
 The JVM invokes Java Instrumentation transformers on the bytes supplied to class definition. Therefore a VoxelCore `ClassFileTransformer` registered through `premain` sees the post-Knot / post-Mixin byte array for classes defined by Knot. It is an additional final transformation stage, not an earlier replacement for Mixin.
 
-The VoxelCore adapter deliberately registers before Knot loads, then uses the `Knot.init` return hook to initialize modules before `GameProvider.launch` starts loading the game's main classes. Module rules are therefore ready for subsequent class definitions.
+The VoxelCore adapter registers before Knot loads, then uses the `Knot.init` return hook to initialize modules before `GameProvider.launch` starts loading the game's main classes. Module rules are therefore ready for subsequent class definitions.
 
-## Class-loader design
+## Class-loader design and parent restrictions
 
-The inspected `KnotClassLoader` delegates to its `KnotClassDelegate`. When a class is not present in Knot's own code sources, the delegate can resolve it through the original parent class loader, subject to Fabric's parent-source restrictions.
+The inspected `KnotClassDelegate` can restrict classes loaded from the original parent class loader. `MinecraftGameProvider` supplies a `validParentClassPath` derived from the launcher's classified system-library set. A Java Agent JAR is not guaranteed to be in that set.
 
-VoxelCore creates one module `URLClassLoader` whose parent is the target game loader supplied by Knot. This allows module classes to resolve:
+Consequently, a normal child `URLClassLoader(gameLoader)` must not assume that Knot can always load VoxelCore API types from its original parent. VoxelCore uses a dedicated `ModuleClassLoader` that:
 
-- Minecraft classes through the parent game loader;
-- VoxelCore API classes through Knot's parent delegation to the loader that loaded the agent.
+- delegates `dev.voxelcore.api.*` directly to the system class loader that loaded the agent;
+- delegates Minecraft and other host classes through the Knot game class loader;
+- defines module implementation classes from the module JARs itself.
 
-All VoxelCore modules currently share this one class loader. This is intentionally simpler than per-module isolation and means duplicate library versions can conflict. Per-module isolation is not implemented.
+This keeps a single class identity for `VoxelCoreModule`, `ModuleTransformRegistrar`, and other API types while respecting the game loader's class-path policy.
+
+All VoxelCore modules currently share one module class loader. Duplicate library versions can still conflict; per-module isolation is not implemented.
+
+## Module initialization transaction
+
+Module discovery and metadata validation happen before module initialization. Modules are then initialized in dependency order. Each module receives a registrar that stages its transformation rules.
+
+The registrar is sealed when `onInitialize` returns. Staged rules from all modules are committed atomically only after every module initializes successfully. If initialization or the final registry commit fails, initialized modules (including the module whose initialization failed partway) are shut down in reverse order, the module class loader is closed, and no staged rule batch is committed.
+
+This does not sandbox module code. A module JAR is executable code and must be treated as trusted software.
 
 ## Failure and compatibility policy
 
@@ -58,6 +70,6 @@ All VoxelCore modules currently share this one class loader. This is intentional
 
 ## Verification status
 
-The CI probe uses a small shape-compatible fixture with the same class name and `init` method descriptor. It verifies the injected hand-off, loads a separately packaged service-provider module with a child class loader, and checks that the module registers a transformation which changes a later test class.
+The CI probe uses a small shape-compatible fixture with the same class name and `init` method descriptor. It verifies the injected hand-off, loads a separately packaged service-provider module, blocks API lookups from the fake game loader's parent path, verifies system-loader API identity, and checks that the module registers a transformation which changes a later test class.
 
 This proves the JVM and VoxelCore module path in isolation. It does not replace a live Minecraft 26.3 + Fabric 0.20.1 launch test.

@@ -3,17 +3,13 @@ package dev.voxelcore.probe.module;
 import dev.voxelcore.api.module.ModuleDescriptor;
 import dev.voxelcore.api.module.VoxelCoreContext;
 import dev.voxelcore.api.module.VoxelCoreModule;
-import dev.voxelcore.transform.ClassTransformRule;
+import dev.voxelcore.api.transform.ClassTransformRule;
 
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Test module packaged separately from the agent and loaded through the
- * VoxelCore module class loader.
- */
 public final class ProbeVoxelCoreModule implements VoxelCoreModule {
     @Override
     public ModuleDescriptor descriptor() {

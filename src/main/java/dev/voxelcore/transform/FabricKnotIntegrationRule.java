@@ -1,5 +1,7 @@
 package dev.voxelcore.transform;
 
+import dev.voxelcore.api.transform.ClassTransformRule;
+
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.Opcode;
@@ -60,7 +62,6 @@ public final class FabricKnotIntegrationRule implements ClassTransformRule {
                 (builder, element) -> {
                     if (element instanceof ReturnInstruction instruction
                             && instruction.opcode() == Opcode.ARETURN) {
-                        // Preserve the return value while passing the same loader to VoxelCore.
                         builder.dup();
                         builder.invokestatic(
                                 AGENT_CLASS,

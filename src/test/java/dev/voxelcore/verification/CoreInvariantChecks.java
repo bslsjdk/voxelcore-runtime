@@ -1,8 +1,8 @@
 package dev.voxelcore.verification;
 
 import dev.voxelcore.api.module.ModuleDescriptor;
+import dev.voxelcore.api.transform.ClassTransformRule;
 import dev.voxelcore.runtime.module.ModuleGraph;
-import dev.voxelcore.transform.ClassTransformRule;
 import dev.voxelcore.transform.TransformRegistry;
 import dev.voxelcore.transform.VoxelCoreTransformer;
 
@@ -18,6 +18,7 @@ public final class CoreInvariantChecks {
         preservesRuleRegistrationOrder();
         rejectsDuplicateRuleIdentifiers();
         rejectsDottedClassNames();
+        rejectsBatchRegistrationAtomically();
         runsTransformationRulesAsAnOrderedPipeline();
         skipsClassesWithoutRules();
         abortsTheEntirePipelineWhenOneRuleFails();
@@ -58,6 +59,19 @@ public final class CoreInvariantChecks {
         TransformRegistry registry = new TransformRegistry();
         expectThrows(IllegalArgumentException.class,
                 () -> registry.register(rule("test.invalid", "sample.Target", bytes -> bytes)));
+    }
+
+    private static void rejectsBatchRegistrationAtomically() {
+        TransformRegistry registry = new TransformRegistry();
+        registry.register(rule("test.existing", "sample/Existing", bytes -> bytes));
+
+        expectThrows(IllegalArgumentException.class, () -> registry.registerAll(List.of(
+                rule("test.new", "sample/New", bytes -> bytes),
+                rule("test.existing", "sample/Other", bytes -> bytes))));
+
+        check(registry.ruleCount() == 1, "a failed batch must not commit any rule");
+        check(registry.rulesFor("sample/New").isEmpty(),
+                "rules preceding a failed batch entry must also be rolled back");
     }
 
     private static void runsTransformationRulesAsAnOrderedPipeline() {

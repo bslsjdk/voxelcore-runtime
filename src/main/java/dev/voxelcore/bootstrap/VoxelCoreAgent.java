@@ -58,8 +58,8 @@ public final class VoxelCoreAgent {
 
     /**
      * Called from the transformed Fabric 0.20.1 Knot.init() return path.
-     * The supplied loader owns Minecraft classes and is used as the parent of
-     * the VoxelCore module class loader.
+     * The supplied loader owns Minecraft classes and becomes the parent for
+     * VoxelCore module classes.
      */
     public static void onFabricClassLoaderReady(ClassLoader targetClassLoader) {
         Objects.requireNonNull(targetClassLoader, "targetClassLoader");
@@ -88,6 +88,7 @@ public final class VoxelCoreAgent {
             gameClassLoader = targetClassLoader;
             moduleRuntime = runtime;
             FABRIC_READY.set(true);
+            registerShutdownHook(runtime);
 
             System.err.println("[VoxelCore] Fabric target class loader attached; modules="
                     + runtime.discoveredModuleCount()
@@ -103,6 +104,26 @@ public final class VoxelCoreAgent {
                     "VoxelCore module initialization failed", failure);
         } finally {
             FABRIC_INITIALIZING.set(false);
+        }
+    }
+
+    private static void registerShutdownHook(ModuleRuntime runtime) {
+        Thread hook = new Thread(() -> {
+            try {
+                runtime.close();
+            } catch (Exception failure) {
+                System.err.println("[VoxelCore] module shutdown reported an error: " + failure);
+                if (Boolean.getBoolean("voxelcore.debug.shutdown")) {
+                    failure.printStackTrace(System.err);
+                }
+            }
+        }, "VoxelCore-Module-Shutdown");
+
+        try {
+            Runtime.getRuntime().addShutdownHook(hook);
+        } catch (IllegalStateException | SecurityException failure) {
+            System.err.println("[VoxelCore] could not register module shutdown hook: "
+                    + failure.getClass().getSimpleName());
         }
     }
 
@@ -123,6 +144,11 @@ public final class VoxelCoreAgent {
 
     public static ClassLoader gameClassLoader() {
         return gameClassLoader;
+    }
+
+    public static ClassLoader moduleClassLoader() {
+        ModuleRuntime runtime = moduleRuntime;
+        return runtime == null ? null : runtime.moduleClassLoader();
     }
 
     public static int loadedModuleCount() {

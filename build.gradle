@@ -60,6 +60,9 @@ tasks.register("coreChecks", JavaExec) {
 }
 
 def agentJar = tasks.named("jar", Jar).flatMap { it.archiveFile }
+def agentJarPath = agentJar.get().asFile.absolutePath
+def moduleProbeDirectoryPath =
+        layout.buildDirectory.dir("module-probe-mods").get().asFile.absolutePath
 
 tasks.register("agentSmokeTest", JavaExec) {
     dependsOn tasks.named("jar"),
@@ -67,13 +70,8 @@ tasks.register("agentSmokeTest", JavaExec) {
             tasks.named("moduleProbeJar")
     classpath = sourceSets.agentProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.AgentProbeApplication"
-
-    doFirst {
-        jvmArgs("-javaagent:" + agentJar.get().asFile.absolutePath)
-        systemProperty(
-                "voxelcore.modsDir",
-                layout.buildDirectory.dir("module-probe-mods").get().asFile.absolutePath)
-    }
+    jvmArgs("-javaagent:" + agentJarPath)
+    systemProperty("voxelcore.modsDir", moduleProbeDirectoryPath)
 }
 
 // Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.

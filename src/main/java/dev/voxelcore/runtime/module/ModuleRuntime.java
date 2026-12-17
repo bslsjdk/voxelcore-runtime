@@ -1,13 +1,14 @@
 package dev.voxelcore.runtime.module;
 
 import dev.voxelcore.api.module.ModuleDescriptor;
+import dev.voxelcore.api.module.ModuleTransformRegistrar;
 import dev.voxelcore.api.module.VoxelCoreContext;
 import dev.voxelcore.api.module.VoxelCoreModule;
+import dev.voxelcore.api.transform.ClassTransformRule;
 import dev.voxelcore.transform.TransformRegistry;
 
 import java.io.IOException;
 import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -22,19 +23,22 @@ import java.util.stream.Stream;
 /**
  * Discovers, dependency-orders, and initializes modules from a directory.
  *
- * <p>All modules currently share one child URLClassLoader whose parent is the
- * game loader. This allows modules to resolve Minecraft classes through the
- * loader that owns them, while VoxelCore API types resolve through its parent
- * chain. Per-module isolation and metadata-only discovery are future work.</p>
+ * <p>All modules currently share one child loader. VoxelCore API types are
+ * delegated explicitly to the agent's system loader, while Minecraft and host
+ * classes are resolved through the game loader. Per-module isolation and
+ * metadata-only discovery are future work.</p>
+ *
+ * <p>Module rules are staged while modules initialize and committed atomically
+ * only after every module initializes successfully.</p>
  */
 public final class ModuleRuntime implements AutoCloseable {
-    private final URLClassLoader moduleClassLoader;
+    private final ModuleClassLoader moduleClassLoader;
     private final List<VoxelCoreModule> initializedModules;
     private final int discoveredModuleCount;
     private boolean closed;
 
     private ModuleRuntime(
-            URLClassLoader moduleClassLoader,
+            ModuleClassLoader moduleClassLoader,
             List<VoxelCoreModule> initializedModules,
             int discoveredModuleCount) {
         this.moduleClassLoader = moduleClassLoader;
@@ -76,8 +80,8 @@ public final class ModuleRuntime implements AutoCloseable {
             return new ModuleRuntime(null, List.of(), 0);
         }
 
-        URLClassLoader moduleLoader =
-                new URLClassLoader(moduleUrls.toArray(URL[]::new), gameClassLoader);
+        ModuleClassLoader moduleLoader =
+                new ModuleClassLoader(moduleUrls.toArray(URL[]::new), gameClassLoader);
         List<VoxelCoreModule> initialized = new ArrayList<>();
 
         try {
@@ -98,17 +102,28 @@ public final class ModuleRuntime implements AutoCloseable {
             }
 
             List<ModuleDescriptor> order = ModuleGraph.resolve(descriptors);
-            VoxelCoreContext context = new VoxelCoreContext(
-                    gameClassLoader, transformations, normalizedDirectory);
+            List<ClassTransformRule> pendingRules = new ArrayList<>();
 
             for (ModuleDescriptor descriptor : order) {
                 VoxelCoreModule module = modulesById.get(descriptor.id());
-                module.onInitialize(context);
+                StagingRegistrar registrar = new StagingRegistrar();
+                VoxelCoreContext context = new VoxelCoreContext(
+                        gameClassLoader, registrar, normalizedDirectory);
+
+                // Include the current module in rollback even if initialization fails partway.
                 initialized.add(module);
+                try {
+                    module.onInitialize(context);
+                } finally {
+                    pendingRules.addAll(registrar.seal());
+                }
+
                 System.err.println("[VoxelCore] initialized module "
                         + descriptor.id() + "@" + descriptor.version());
             }
 
+            // A duplicate rule or any invalid rule leaves the global registry unchanged.
+            transformations.registerAll(pendingRules);
             return new ModuleRuntime(moduleLoader, initialized, discovered.size());
         } catch (Throwable failure) {
             shutdownReverse(initialized, failure);
@@ -180,6 +195,25 @@ public final class ModuleRuntime implements AutoCloseable {
             } catch (Throwable shutdownFailure) {
                 originalFailure.addSuppressed(shutdownFailure);
             }
+        }
+    }
+
+    private static final class StagingRegistrar implements ModuleTransformRegistrar {
+        private final List<ClassTransformRule> rules = new ArrayList<>();
+        private boolean sealed;
+
+        @Override
+        public synchronized void register(ClassTransformRule rule) {
+            if (sealed) {
+                throw new IllegalStateException(
+                        "module transformation registrar is closed");
+            }
+            rules.add(Objects.requireNonNull(rule, "rule"));
+        }
+
+        synchronized List<ClassTransformRule> seal() {
+            sealed = true;
+            return List.copyOf(rules);
         }
     }
 }
