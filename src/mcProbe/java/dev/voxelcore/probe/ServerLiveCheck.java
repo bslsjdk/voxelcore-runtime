@@ -203,6 +203,10 @@ public final class ServerLiveCheck {
                     "the VoxelCore entry hook never ran inside the game process");
         }
         if (!sawDone) {
+            int from = Math.max(0, lines.size() - 80);
+            for (String line : lines.subList(from, lines.size())) {
+                System.out.println("  | " + line);
+            }
             throw new IllegalStateException("the server never reported Done (");
         }
         if (!Files.isRegularFile(profile) || Files.size(profile) == 0L) {

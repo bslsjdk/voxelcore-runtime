@@ -97,7 +97,7 @@ public final class HashMapPaletteFastIdRule implements ClassTransformRule {
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 1);
                 mv.visitVarInsn(Opcodes.ALOAD, 2);
-                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, TARGET, ORIGINAL,
+                mv.visitMethodInsn(Opcodes.INVOKESPECIAL, TARGET, ORIGINAL,
                         ID_FOR_DESC, false);
                 mv.visitVarInsn(Opcodes.ISTORE, 3);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
