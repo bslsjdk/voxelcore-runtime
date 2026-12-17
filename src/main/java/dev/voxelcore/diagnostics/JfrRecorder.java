@@ -40,7 +40,12 @@ public final class JfrRecorder {
 
         Recording recording = new Recording();
         recording.setName("voxelcore");
-        recording.setDestination(normalized);
+        try {
+            recording.setDestination(normalized);
+        } catch (IOException failure) {
+            throw new IllegalStateException(
+                    "cannot open JFR destination " + normalized, failure);
+        }
         recording.setToDisk(true);
         recording.start();
         return new JfrRecorder(normalized, recording);
