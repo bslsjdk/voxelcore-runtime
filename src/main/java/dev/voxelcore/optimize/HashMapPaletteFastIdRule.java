@@ -99,10 +99,11 @@ public final class HashMapPaletteFastIdRule implements ClassTransformRule {
                 mv.visitVarInsn(Opcodes.ILOAD, 3);
                 mv.visitInsn(Opcodes.IRETURN);
                 mv.visitLabel(miss);
+                // Stack map frame object types are internal names, not descriptors.
                 mv.visitFrame(Opcodes.F_FULL, 4, new Object[]{
                         TARGET,
-                        "Ljava/lang/Object;",
-                        "Lnet/minecraft/world/level/chunk/PaletteResize;",
+                        "java/lang/Object",
+                        "net/minecraft/world/level/chunk/PaletteResize",
                         Opcodes.INTEGER}, 0, null);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 1);
