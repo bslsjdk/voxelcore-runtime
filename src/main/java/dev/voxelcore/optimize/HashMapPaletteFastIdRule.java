@@ -85,6 +85,9 @@ public final class HashMapPaletteFastIdRule implements ClassTransformRule {
                 mv.visitCode();
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 1);
+                // this.lastKey must be read from the receiver, so reload this
+                // before the getfield (stack: this, arg, this -> this, arg, lastKey).
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitFieldInsn(Opcodes.GETFIELD, TARGET, LAST_KEY,
                         "Ljava/lang/Object;");
                 Label miss = new Label();
