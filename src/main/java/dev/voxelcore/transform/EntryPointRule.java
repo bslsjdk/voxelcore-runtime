@@ -3,6 +3,7 @@ package dev.voxelcore.transform;
 import dev.voxelcore.api.transform.ClassTransformRule;
 
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassTransform;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
@@ -21,9 +22,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * duplicated, the transformation is abandoned and the game fails to start with
  * an explicit message.</p>
  *
- * <p>Bytecode verification needs class hierarchy information that is not
- * available while the game classes are still being loaded, so verification is
- * performed by the shape check against the real game jar instead.</p>
+ * <p>Producing a valid stack map table for the transformed class needs the
+ * class hierarchy of the types used in the method's exception handlers. The
+ * resolver is taken from the game's own class files (resource parsing) so no
+ * game class has to be loaded during transformation.</p>
  */
 public class EntryPointRule implements ClassTransformRule {
     private static final String MAIN_NAME = "main";
@@ -35,10 +37,18 @@ public class EntryPointRule implements ClassTransformRule {
 
     private final String ruleId;
     private final String targetClass;
+    private final ClassHierarchyResolver suppliedResolver;
+    private volatile ClassHierarchyResolver cachedResolver;
 
     public EntryPointRule(String ruleId, String targetClass) {
+        this(ruleId, targetClass, null);
+    }
+
+    public EntryPointRule(
+            String ruleId, String targetClass, ClassHierarchyResolver suppliedResolver) {
         this.ruleId = ruleId;
         this.targetClass = targetClass;
+        this.suppliedResolver = suppliedResolver;
     }
 
     @Override
@@ -53,7 +63,8 @@ public class EntryPointRule implements ClassTransformRule {
 
     @Override
     public byte[] transform(byte[] originalClassBytes) {
-        ClassFile classFile = ClassFile.of();
+        ClassFile classFile = ClassFile.of(
+                ClassFile.ClassHierarchyResolverOption.of(resolver()));
         var model = classFile.parse(originalClassBytes);
 
         AtomicInteger matchingMethods = new AtomicInteger();
@@ -82,5 +93,20 @@ public class EntryPointRule implements ClassTransformRule {
                             + MAIN_DESCRIPTOR + " method, found " + matchingMethods.get());
         }
         return transformed;
+    }
+
+    private ClassHierarchyResolver resolver() {
+        ClassHierarchyResolver resolver = cachedResolver;
+        if (resolver != null) {
+            return resolver;
+        }
+        resolver = suppliedResolver != null
+                ? suppliedResolver.cached()
+                : ClassHierarchyResolver
+                        .ofResourceParsing(ClassLoader.getSystemClassLoader())
+                        .orElse(ClassHierarchyResolver.defaultResolver())
+                        .cached();
+        cachedResolver = resolver;
+        return resolver;
     }
 }

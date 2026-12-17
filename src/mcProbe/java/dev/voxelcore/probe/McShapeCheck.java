@@ -5,6 +5,7 @@ import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 
 import java.io.InputStream;
+import java.lang.classfile.ClassHierarchyResolver;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -29,9 +30,9 @@ import java.util.zip.ZipFile;
  * needs every referenced library type, which is not available outside a game
  * launch.</p>
  *
- * <p>Usage: {@code McShapeCheck [path/to/26.3.jar]}. Without an argument the
- * client and server jars are resolved from the official Mojang version
- * manifest and cached under {@code build/mc-cache}.</p>
+ * <p>Usage: {@code McShapeCheck [path/to/client.jar path/to/server.jar]}.
+ * Without arguments the client and server jars are resolved from the official
+ * Mojang version manifest and cached under {@code build/mc-cache}.</p>
  */
 public final class McShapeCheck {
     private static final String VERSION = "26.3";
@@ -58,27 +59,52 @@ public final class McShapeCheck {
     }
 
     private static void checkClientJar(Path jar) throws Exception {
-        checkEntry(jar, "net/minecraft/client/main/Main.class",
-                new VanillaMainIntegrationRule(), false);
+        byte[] original = readEntry(jar, "net/minecraft/client/main/Main.class");
+        if (original == null) {
+            throw new IllegalStateException("client jar has no Main class");
+        }
+        checkEntry(jar, new VanillaMainIntegrationRule(jarHierarchyResolver(jar)),
+                original, false);
     }
 
     private static void checkServerJar(Path jar) throws Exception {
-        checkEntry(jar, "META-INF/versions/" + VERSION + "/server-" + VERSION
-                        + ".jar!net/minecraft/server/Main.class",
-                new VanillaServerMainIntegrationRule(), true);
+        String innerJarPath = "META-INF/versions/" + VERSION + "/server-" + VERSION + ".jar";
+        byte[] original;
+        Path temp = null;
+        try (ZipFile outer = new ZipFile(jar.toFile())) {
+            ZipEntry innerJar = outer.getEntry(innerJarPath);
+            if (innerJar == null) {
+                throw new IllegalStateException("server jar has no " + innerJarPath);
+            }
+            temp = Files.createTempFile("voxelcore-server", ".jar");
+            Files.write(temp, outer.getInputStream(innerJar).readAllBytes());
+        }
+        try {
+            try (ZipFile inner = new ZipFile(temp.toFile())) {
+                ZipEntry entry = inner.getEntry("net/minecraft/server/Main.class");
+                if (entry == null) {
+                    throw new IllegalStateException("server jar has no Main class");
+                }
+                original = inner.getInputStream(entry).readAllBytes();
+            }
+            ClassTransformRule rule = new VanillaServerMainIntegrationRule(
+                    "voxelcore.vanilla.server-main",
+                    VanillaServerMainIntegrationRule.TARGET,
+                    jarHierarchyResolver(temp));
+            checkEntry(jar, rule, original, true);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     private static void checkEntry(
-            Path jar, String entryPath, ClassTransformRule rule, boolean bundled)
-            throws Exception {
-        byte[] original = readEntry(jar, entryPath, bundled);
-        if (original == null) {
-            throw new IllegalStateException("jar has no " + entryPath);
-        }
-
+            Path jar,
+            ClassTransformRule rule,
+            byte[] original,
+            boolean server) throws Exception {
         if (hasCallbackReference(original)) {
             throw new IllegalStateException(
-                    "unmodified entry already references the VoxelCore callback: " + entryPath);
+                    "unmodified entry already references the VoxelCore callback: " + rule.id());
         }
 
         byte[] transformed = rule.transform(original);
@@ -96,34 +122,34 @@ public final class McShapeCheck {
 
         System.out.println("VOXELCORE_MC_SHAPE_ENTRY_OK rule=" + rule.id()
                 + " bytes=" + original.length + " -> " + transformed.length
-                + " jar=" + jar.getFileName());
+                + " jar=" + jar.getFileName() + (server ? " (bundled server)" : ""));
     }
 
-    private static byte[] readEntry(Path jar, String entryPath, boolean bundled)
-            throws Exception {
+    private static byte[] readEntry(Path jar, String entryPath) throws Exception {
         try (ZipFile outer = new ZipFile(jar.toFile())) {
-            if (!bundled) {
-                ZipEntry entry = outer.getEntry(entryPath);
-                return entry == null ? null : outer.getInputStream(entry).readAllBytes();
+            ZipEntry entry = outer.getEntry(entryPath);
+            return entry == null ? null : outer.getInputStream(entry).readAllBytes();
+        }
+    }
+
+    private static ClassHierarchyResolver jarHierarchyResolver(Path jar) throws Exception {
+        ZipFile zip = new ZipFile(jar.toFile());
+        return ClassHierarchyResolver.ofResourceParsing(desc -> {
+            String name = desc.descriptorString();
+            if (name.startsWith("L") && name.endsWith(";")) {
+                name = name.substring(1, name.length() - 1);
             }
-            int separator = entryPath.indexOf('!');
-            String innerJarPath = entryPath.substring(0, separator);
-            String innerEntry = entryPath.substring(separator + 1);
-            ZipEntry innerJar = outer.getEntry(innerJarPath);
-            if (innerJar == null) {
+            ZipEntry entry = zip.getEntry(name + ".class");
+            if (entry == null) {
                 return null;
             }
-            Path temp = Files.createTempFile("voxelcore-server", ".jar");
             try {
-                Files.write(temp, outer.getInputStream(innerJar).readAllBytes());
-                try (ZipFile inner = new ZipFile(temp.toFile())) {
-                    ZipEntry entry = inner.getEntry(innerEntry);
-                    return entry == null ? null : inner.getInputStream(entry).readAllBytes();
-                }
-            } finally {
-                Files.deleteIfExists(temp);
+                return (InputStream) zip.getInputStream(entry);
+            } catch (Exception failure) {
+                throw new IllegalStateException(
+                        "cannot read class file for " + name, failure);
             }
-        }
+        }).orElse(ClassHierarchyResolver.defaultResolver()).cached();
     }
 
     /**
