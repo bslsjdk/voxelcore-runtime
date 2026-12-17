@@ -122,12 +122,15 @@ tasks.register("serverLiveCheck", JavaExec) {
     classpath = sourceSets.mcProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.ServerLiveCheck"
     outputs.upToDateWhen { false }
+    // Default live run is a fixed-workload A/B: each launch stops once the
+    // chunk runner has completed readyTarget centre-chunk loads, and two runs
+    // alternate palette on/off so run-to-run drift cancels out.
     systemProperty("voxelcore.live.holdSeconds",
-            providers.systemProperty("voxelcore.live.holdSeconds").getOrElse("60"))
+            providers.systemProperty("voxelcore.live.holdSeconds").getOrElse("120"))
     systemProperty("voxelcore.live.abRuns",
-            providers.systemProperty("voxelcore.live.abRuns").getOrElse("1"))
+            providers.systemProperty("voxelcore.live.abRuns").getOrElse("2"))
     systemProperty("voxelcore.live.readyTarget",
-            providers.systemProperty("voxelcore.live.readyTarget").getOrElse("0"))
+            providers.systemProperty("voxelcore.live.readyTarget").getOrElse("60"))
     args(
             tasks.named("jar", Jar).get().archiveFile.get().asFile.absolutePath,
             layout.buildDirectory.file("mc-cache/26.3-server.jar").get().asFile.absolutePath,
