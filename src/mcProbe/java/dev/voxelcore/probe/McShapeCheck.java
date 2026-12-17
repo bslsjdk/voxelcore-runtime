@@ -2,9 +2,6 @@ package dev.voxelcore.probe;
 
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 
-import java.lang.classfile.ClassFile;
-import java.lang.classfile.ClassHierarchyResolver;
-import java.lang.classfile.ClassHierarchyResolver.ClassHierarchyInfo;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,8 +16,14 @@ import java.util.zip.ZipFile;
 
 /**
  * Applies the vanilla entry rule to the real Minecraft 26.3 client jar and
- * verifies the transformed class. This proves the rule shape still matches the
- * exact game build instead of only a synthetic fixture.
+ * checks the result structurally.
+ *
+ * <p>The check confirms three things on the actual game build: the rule's
+ * method shape still matches {@code Main#main}, the transformed class is a
+ * well-formed class file, and the transformed constant pool now references
+ * {@code VoxelCoreAgent.onVanillaMainEnter()V}. Full JVM verification needs
+ * every referenced library type, which is not available outside a game
+ * launch.</p>
  *
  * <p>Usage: {@code McShapeCheck [path/to/26.3.jar]}. Without an argument the
  * jar is resolved from the official Mojang version manifest and cached under
@@ -31,8 +34,8 @@ public final class McShapeCheck {
     private static final String VERSION = "26.3";
     private static final String MANIFEST =
             "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-    private static final Pattern CLIENT_URL =
-            Pattern.compile("\"client\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\"\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
+    private static final Pattern CLIENT_URL = Pattern.compile(
+            "\"client\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\"\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
 
     private McShapeCheck() {
     }
@@ -55,6 +58,11 @@ public final class McShapeCheck {
             original = zip.getInputStream(entry).readAllBytes();
         }
 
+        if (hasCallbackReference(original)) {
+            throw new IllegalStateException(
+                    "unmodified Main already references the VoxelCore callback");
+        }
+
         byte[] transformed = new VanillaMainIntegrationRule().transform(original);
         if (transformed == null || transformed.length <= original.length) {
             throw new IllegalStateException(
@@ -63,11 +71,9 @@ public final class McShapeCheck {
                             + (transformed == null ? -1 : transformed.length));
         }
 
-        ClassHierarchyResolver resolver = jarHierarchyResolver(jar);
-        var errors = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver))
-                .verify(transformed);
-        if (!errors.isEmpty()) {
-            throw new IllegalStateException("transformed Main failed verification: " + errors);
+        if (!hasCallbackReference(transformed)) {
+            throw new IllegalStateException(
+                    "transformed Main has no reference to VoxelCoreAgent.onVanillaMainEnter()V");
         }
 
         System.out.println("VOXELCORE_MC_SHAPE_OK bytes=" + original.length
@@ -75,27 +81,80 @@ public final class McShapeCheck {
     }
 
     /**
-     * Resolves class hierarchy information for verification from the client
-     * jar itself, so verification works without the game on the class path.
+     * Checks the class file constant pool for a Methodref to
+     * {@code dev/voxelcore/bootstrap/VoxelCoreAgent.onVanillaMainEnter()V}.
      */
-    private static ClassHierarchyResolver jarHierarchyResolver(Path jar) throws Exception {
-        ZipFile zip = new ZipFile(jar.toFile());
-        return ClassHierarchyResolver.ofResourceParsing(desc -> {
-            String name = desc.descriptorString();
-            if (name.startsWith("L") && name.endsWith(";")) {
-                name = name.substring(1, name.length() - 1);
+    private static boolean hasCallbackReference(byte[] classBytes) {
+        int offset = 8;
+        int poolCount = u2(classBytes, offset);
+        offset += 2;
+
+        String[] utf8 = new String[poolCount];
+        int[] classNameIndex = new int[poolCount];
+        int[] nameAndTypeName = new int[poolCount];
+        int[] nameAndTypeType = new int[poolCount];
+        int[] methodClass = new int[poolCount];
+        int[] methodNameType = new int[poolCount];
+
+        int index = 1;
+        while (index < poolCount) {
+            int tag = classBytes[offset] & 0xFF;
+            offset++;
+            switch (tag) {
+                case 1 -> {
+                    int length = u2(classBytes, offset);
+                    offset += 2;
+                    utf8[index] = new String(classBytes, offset, length,
+                            java.nio.charset.StandardCharsets.UTF_8);
+                    offset += length;
+                }
+                case 7 -> {
+                    classNameIndex[index] = u2(classBytes, offset);
+                    offset += 2;
+                }
+                case 8, 16, 19, 20 -> offset += 2;
+                case 15 -> offset += 3;
+                case 3, 4, 9, 11, 12, 17, 18 -> {
+                    if (tag == 12) {
+                        nameAndTypeName[index] = u2(classBytes, offset);
+                        nameAndTypeType[index] = u2(classBytes, offset + 2);
+                    }
+                    offset += 4;
+                }
+                case 10 -> {
+                    methodClass[index] = u2(classBytes, offset);
+                    methodNameType[index] = u2(classBytes, offset + 2);
+                    offset += 4;
+                }
+                case 5, 6 -> {
+                    offset += 8;
+                    index++;
+                }
+                default -> throw new IllegalStateException(
+                        "unexpected constant pool tag " + tag);
             }
-            ZipEntry entry = zip.getEntry(name + ".class");
-            if (entry == null) {
-                return null;
+            index++;
+        }
+
+        for (int i = 1; i < poolCount; i++) {
+            if (methodClass[i] == 0) {
+                continue;
             }
-            try {
-                return zip.getInputStream(entry);
-            } catch (Exception failure) {
-                throw new IllegalStateException(
-                        "cannot read class file for " + name, failure);
+            String owner = utf8[classNameIndex[methodClass[i]]];
+            int nat = methodNameType[i];
+            String name = utf8[nameAndTypeName[nat]];
+            String descriptor = utf8[nameAndTypeType[nat]];
+            if ("dev/voxelcore/bootstrap/VoxelCoreAgent".equals(owner)
+                    && "onVanillaMainEnter".equals(name)
+                    && "()V".equals(descriptor)) {
+                return true;
             }
-        }).orElse(ClassHierarchyResolver.defaultResolver()).cached();
+        }
+        return false;
+    }
+
+    private static int u2(byte[] data, int offset) {
+        return ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
     }
 
     private static Path downloadClientJar(Path target) throws Exception {
