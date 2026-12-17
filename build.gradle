@@ -23,6 +23,11 @@ tasks.register("verifyLaunchPlan", JavaExec) {
     mainClass = "dev.voxelcore.launch.LaunchPlanChecks"
 }
 
+// The project uses dependency-free executable checks instead of JUnit.
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
 tasks.named("check") {
     dependsOn tasks.named("verifyLaunchPlan")
 }
