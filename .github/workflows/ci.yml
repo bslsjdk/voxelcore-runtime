@@ -97,6 +97,9 @@ jobs:
             -Xmx1G \
             -javaagent:"$agent" \
             -Dvoxelcore.jfr="$PWD/../build/profiles/server-live.jfr" \
+            -Dvoxelcore.runner.enable=true \
+            -Dvoxelcore.runner.batch=500 \
+            -Dvoxelcore.runner.batchTimeoutTicks=1200 \
             -jar /tmp/mc/26.3-server.jar nogui > server.log 2>&1
           code=$?
           set -e
@@ -106,6 +109,9 @@ jobs:
           grep -F '[VoxelCore]' server.log || true
           grep -qF '[VoxelCore] game entry reached' server.log
           grep -qF 'Done (' server.log
+          # The profile is snapshotted by the chunk runner when its batch
+          # finishes; a JVM killed by timeout would not run the shutdown hook.
+          grep -qF 'VOXELCORE_BATCH_SUMMARY' server.log
           test -s "$PWD/../build/profiles/server-live.jfr"
           ls -l "$PWD/../build/profiles/server-live.jfr"
 
