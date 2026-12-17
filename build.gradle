@@ -50,6 +50,9 @@ sourceSets {
 }
 
 tasks.named("jar", Jar) {
+    // Keep the historical artifact name: CI jobs and docs refer to
+    // build/libs/voxelcore-loader-<version>.jar.
+    archiveBaseName = "voxelcore-loader"
     // The agent JAR is loaded on its own by -javaagent, so its bytecode
     // editing dependency has to travel inside it.
     from {
