@@ -1,5 +1,6 @@
 package dev.voxelcore.bootstrap;
 
+import dev.voxelcore.diagnostics.JfrRecorder;
 import dev.voxelcore.runtime.module.ModuleRuntime;
 import dev.voxelcore.transform.FabricKnotIntegrationRule;
 import dev.voxelcore.transform.TransformRegistry;
@@ -35,6 +36,7 @@ public final class VoxelCoreAgent {
     private static volatile boolean active;
     private static volatile ClassLoader gameClassLoader;
     private static volatile ModuleRuntime moduleRuntime;
+    private static volatile JfrRecorder jfrRecorder;
 
     private VoxelCoreAgent() {
     }
@@ -80,6 +82,7 @@ public final class VoxelCoreAgent {
             return;
         }
         if (VANILLA_READY.compareAndSet(false, true)) {
+            startProfileIfConfigured();
             ClassLoader loader = ClassLoader.getSystemClassLoader();
             initializeModules(loader);
             gameClassLoader = loader;
@@ -129,6 +132,36 @@ public final class VoxelCoreAgent {
         }
     }
 
+    /**
+     * Starts a JFR recording when {@code -Dvoxelcore.jfr=<file>} is set.
+     */
+    private static void startProfileIfConfigured() {
+        String target = System.getProperty("voxelcore.jfr");
+        if (target == null || target.isBlank()) {
+            return;
+        }
+        try {
+            jfrRecorder = JfrRecorder.start(Path.of(target));
+            System.err.println("[VoxelCore] JFR recording started; output="
+                    + jfrRecorder.output());
+        } catch (RuntimeException | Error failure) {
+            System.err.println("[VoxelCore] JFR recording could not start: " + failure);
+            if (Boolean.getBoolean("voxelcore.debug.jfr")) {
+                failure.printStackTrace(System.err);
+            }
+        }
+    }
+
+    /**
+     * Writes the active JFR profile to disk. Safe to call more than once.
+     */
+    public static void dumpProfile() {
+        JfrRecorder recorder = jfrRecorder;
+        if (recorder != null) {
+            recorder.dump();
+        }
+    }
+
     private static void initializeModules(ClassLoader loader) {
         if (!MODULES_INITIALIZED.compareAndSet(false, true)) {
             return;
@@ -160,6 +193,7 @@ public final class VoxelCoreAgent {
 
     private static void registerShutdownHook(ModuleRuntime runtime) {
         Thread hook = new Thread(() -> {
+            dumpProfile();
             try {
                 runtime.close();
             } catch (Exception failure) {

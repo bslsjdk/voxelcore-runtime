@@ -80,6 +80,8 @@ tasks.register("agentSmokeTest", JavaExec) {
     mainClass = "dev.voxelcore.probe.AgentProbeApplication"
     jvmArgs("-javaagent:" + agentJarPath)
     systemProperty("voxelcore.modsDir", moduleProbeDirectoryPath)
+    systemProperty("voxelcore.jfr",
+            layout.buildDirectory.file("profiles/agent-probe.jfr").get().asFile.absolutePath)
 }
 
 // Verifies the vanilla entry rule against the real Minecraft 26.3 client jar.

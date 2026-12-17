@@ -5,6 +5,8 @@ import dev.voxelcore.api.transform.ClassTransformRule;
 import dev.voxelcore.bootstrap.VoxelCoreAgent;
 
 import java.lang.classfile.ClassFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.util.List;
@@ -37,6 +39,7 @@ public final class AgentProbeApplication {
         verifyServerMainHandoffIsIdempotent();
         verifyFabricKnotHandoff();
         verifyModuleDiscoveryAndTransformation();
+        verifyJfrProfileDump();
 
         System.out.println("VOXELCORE_AGENT_SMOKE_OK");
     }
@@ -104,6 +107,18 @@ public final class AgentProbeApplication {
         String actual = (String) target.getMethod("marker").invoke(null);
         require("AFTER".equals(actual),
                 "the loaded module's transformation rule must change BEFORE to AFTER");
+    }
+
+    private static void verifyJfrProfileDump() throws Exception {
+        String target = System.getProperty("voxelcore.jfr");
+        require(target != null && !target.isBlank(),
+                "the smoke test must configure -Dvoxelcore.jfr");
+        Path output = Path.of(target).toAbsolutePath();
+        VoxelCoreAgent.dumpProfile();
+        require(Files.isRegularFile(output),
+                "dumping the profile must create " + output);
+        require(Files.size(output) > 0,
+                "the dumped profile must not be empty");
     }
 
     private static void require(boolean condition, String message) {

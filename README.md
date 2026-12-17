@@ -14,12 +14,13 @@ VoxelCore 是一个 Java 优先的 Minecraft Java Edition 26.3 运行时优化�
 ## 当前能力
 
 - **启动注入**：`-javaagent:voxelcore-loader.jar` 加载 `VoxelCoreAgent.premain`，在类加载期挂上 `VoxelCoreTransformer`。
-- **原版入口**：`VanillaMainIntegrationRule` 在 `net.minecraft.client.main.Main#main` 方法开头插入回调，此时没有任何 Minecraft 类被初始化，模块注册的规则能覆盖后续加载的全部游戏类。
+- **原版入口**：`EntryPointRule` 在客户端 `net.minecraft.client.main.Main#main` 与服务端 `net.minecraft.server.Main#main` 方法开头插入回调，此时没有任何 Minecraft 类被初始化，模块注册的规则能覆盖后续加载的全部游戏类。
 - **模块运行时**：从 `voxelcore/mods` 目录（或 `-Dvoxelcore.modsDir`）用 `ServiceLoader` 发现模块 JAR，按依赖顺序初始化，规则先暂存、全部成功后原子提交。
 - **变换管线**：规则按注册顺序串联执行；任一规则失败则整条管线放弃并保留原字节码；未匹配的类原样通过。
+- **JFR 采样**：`-Dvoxelcore.jfr=<file>` 在入口处开始录制，退出时写入 `.jfr` 文件，用于找真实热点。
 - **Fabric 适配**：保留 Fabric Loader 0.20.1 `Knot.init` 返回点的交接规则（仅作兼容路径，不是前提）。
 
-尚未完成：真实 Minecraft 客户端带 agent 启动验证、JFR 采样入口、任何性能优化。当前不声称有性能收益。
+尚未完成：真实 Minecraft 客户端带 agent 的完整启动验证、真实世界下的采样数据、任何性能优化。当前不声称有性能收益。
 
 ## 构建与验证
 
@@ -29,16 +30,19 @@ VoxelCore 是一个 Java 优先的 Minecraft Java Edition 26.3 运行时优化�
 ./gradlew clean check build
 ```
 
-CI 另跑一项真实形状校验，把原版入口规则应用到官方 26.3 客户端 jar 的 `Main.class` 上：
+CI 会另外跑真实形状校验：从 Mojang 官方 manifest 下载 26.3 的客户端与服务端 jar，把入口规则应用到真实的 `Main.class` 上，确认方法形状匹配且变换后常量池出现回调引用：
 
 ```sh
-./gradlew mcShapeCheck -PminecraftClientJar=/path/to/26.3.jar
+./gradlew mcShapeCheck                      # 自动下载并缓存 26.3 jar
+./gradlew mcShapeCheck -PminecraftClientJar=/path/to/26.3-client.jar
 ```
 
 ## 启动方式
 
 ```sh
-java -javaagent:build/libs/voxelcore-loader-0.1.0.jar <原版启动参数>
+java -javaagent:build/libs/voxelcore-loader-0.1.0.jar \
+     -Dvoxelcore.jfr=build/profiles/game.jfr \
+     <原版启动参数>
 ```
 
 ## 约束
