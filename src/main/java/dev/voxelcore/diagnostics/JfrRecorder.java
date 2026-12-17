@@ -20,7 +20,6 @@ public final class JfrRecorder {
     private final Path output;
     private Recording recording;
     private boolean stopped;
-    private Thread snapshotThread;
 
     private JfrRecorder(Path output, Recording recording) {
         this.output = output;
@@ -65,9 +64,7 @@ public final class JfrRecorder {
         enable(recording, "jdk.ThreadPark", Duration.ofMillis(10));
         enable(recording, "jdk.JavaMonitorEnter", Duration.ofMillis(10));
         recording.start();
-        JfrRecorder started = new JfrRecorder(normalized, recording);
-        started.startSnapshotThread();
-        return started;
+        return new JfrRecorder(normalized, recording);
     }
 
     private static void enable(Recording recording, String event, Duration period) {
@@ -87,22 +84,6 @@ public final class JfrRecorder {
     }
 
     /**
-     * Writes a snapshot of everything recorded so far without stopping the
-     * recording. Used by the periodic snapshotter and before the final stop.
-     */
-    public synchronized void snapshot() {
-        if (stopped || recording == null) {
-            return;
-        }
-        try {
-            recording.dump(output);
-        } catch (Exception failure) {
-            System.err.println("[VoxelCore] JFR snapshot failed for " + output
-                    + ": " + failure);
-        }
-    }
-
-    /**
      * Flushes the recording to its destination file. Safe to call more than
      * once, and safe to call when the JVM is already shutting down.
      */
@@ -113,14 +94,9 @@ public final class JfrRecorder {
         stopped = true;
         Recording active = recording;
         recording = null;
-        try {
-            active.dump(output);
-            System.err.println("[VoxelCore] JFR snapshot written: " + output
-                    + " bytes=" + (Files.exists(output) ? Files.size(output) : -1));
-        } catch (Exception failure) {
-            System.err.println("[VoxelCore] JFR snapshot failed for " + output
-                    + ": " + failure);
-        }
+        // One dump, once: a second dump() after this would overwrite the file
+        // with only the events collected since the previous dump.
+        writeAtomically(active);
         try {
             active.stop();
         } catch (Exception failure) {
@@ -134,25 +110,4 @@ public final class JfrRecorder {
         }
     }
 
-    /**
-     * Keeps a recent snapshot on disk while the JVM runs. The shutdown hook
-     * races with JFR's own shutdown and can lose the final write, so a profile
-     * that is only written at shutdown can end up empty; a periodic snapshot
-     * means the file always has usable data.
-     */
-    private void startSnapshotThread() {
-        Thread thread = new Thread(() -> {
-            while (!stopped) {
-                try {
-                    Thread.sleep(2000L);
-                } catch (InterruptedException interrupted) {
-                    return;
-                }
-                snapshot();
-            }
-        }, "VoxelCore-JFR-Snapshot");
-        thread.setDaemon(true);
-        snapshotThread = thread;
-        thread.start();
-    }
 }
