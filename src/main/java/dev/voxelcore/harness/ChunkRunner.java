@@ -352,8 +352,8 @@ public final class ChunkRunner {
             for (int attempt = 0; attempt < 64; attempt++) {
                 alreadyLoaded = 0;
                 for (int i = 0; i < batchSize; i++) {
-                    int cx = originX + i % 32;
-                    int cz = originZ + i / 32;
+                    int cx = originX + i % 64;
+                    int cz = originZ + i / 64;
                     if (getChunkNow.invoke(cache, cx, cz) != null) {
                         alreadyLoaded++;
                     }
@@ -364,15 +364,15 @@ public final class ChunkRunner {
                 originX += 64;
             }
             for (int i = 0; i < batchSize; i++) {
-                int cx = originX + i % 32;
-                int cz = originZ + i / 32;
+                int cx = originX + i % 64;
+                int cz = originZ + i / 64;
                 addTicket.invoke(cache, ticketType,
                         chunkPosCtor.newInstance(cx, cz), 0);
                 batchPending.add(new long[]{cx, cz});
             }
             System.out.println(PREFIX + "batch queued=" + batchSize
                     + " origin=" + originX + "," + originZ
-                    + " shape=32-wide strip radius=0 preloadedAtStart="
+                    + " shape=64-wide strip radius=0 preloadedAtStart="
                     + alreadyLoaded);
         }
         java.util.Iterator<long[]> it = batchPending.iterator();

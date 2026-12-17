@@ -24,12 +24,4 @@ public final class BatchMarker extends Event {
         event.begin();
         event.commit();
     }
-
-    public static void emit(String label, long epochNanos) {
-        BatchMarker event = new BatchMarker();
-        event.label = label;
-        event.epochNanos = epochNanos;
-        event.begin();
-        event.commit();
-    }
 }

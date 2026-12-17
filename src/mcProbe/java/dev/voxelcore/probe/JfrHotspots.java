@@ -34,7 +34,7 @@ public final class JfrHotspots {
 
     /** Ordered by specificity: first matching frame in the stack wins. */
     private static final String[][] STAGE_RULES = {
-            {"serialization", "PalettedContainer", "SerializableChunkData", "ChunkSerializer", "RegionFile", "ChunkStorage", "RegionFileStorage"},
+            {"serialization", "SerializableChunkData", "ChunkSerializer", "RegionFile", "ChunkStorage", "RegionFileStorage", "ChunkDataSerializer"},
             {"structures", "ChunkStatusTasks.generateStructureStarts", "ChunkStatusTasks.generateStructureReferences", "ChunkStatusTasks.createStructures", "ChunkStatusTasks.tryGenerateStructure", "ChunkStatusTasks.fetchReferences", "ChunkStatusTasks.createReferences", "StructureStart", "StructureCheck", "JigsawPlacement", "StructureTemplate", "StructurePoolElement"},
             {"biomes", "ChunkStatusTasks.generateBiomes", "ChunkStatusTasks.createBiomes", "ChunkStatusTasks.doCreateBiomes", "BiomeManager", "MultiNoiseBiomeSource", "Climate"},
             {"terrain", "NoiseBasedChunkGenerator.buildTerrain", "NoiseBasedChunkGenerator.doFill", "NoiseChunk", "DensityFunctions", "DensityFunction", "Aquifer", "NoiseRouter", "Blender", "ChunkNoiseSampler"},
@@ -101,7 +101,13 @@ public final class JfrHotspots {
             while (file.hasMoreEvents()) {
                 RecordedEvent event = file.readEvent();
                 String eventName = event.getEventType().getName();
+                boolean inWindow = windowStart == null || windowEnd == null
+                        || (!event.getStartTime().isBefore(windowStart)
+                                && !event.getStartTime().isAfter(windowEnd));
                 if ("jdk.CPULoad".equals(eventName)) {
+                    if (!inWindow) {
+                        continue;
+                    }
                     try {
                         double machine = event.getFloat("machineTotal");
                         double jvm = event.getFloat("jvmUser") + event.getFloat("jvmSystem");
@@ -117,6 +123,9 @@ public final class JfrHotspots {
                     continue;
                 }
                 if ("jdk.ThreadPark".equals(eventName)) {
+                    if (!inWindow) {
+                        continue;
+                    }
                     parkEvents++;
                     try {
                         parkNanos += event.getDuration().toNanos();
@@ -126,6 +135,9 @@ public final class JfrHotspots {
                     continue;
                 }
                 if ("jdk.JavaMonitorEnter".equals(eventName)) {
+                    if (!inWindow) {
+                        continue;
+                    }
                     monitorEvents++;
                     try {
                         monitorNanos += event.getDuration().toNanos();
@@ -186,9 +198,6 @@ public final class JfrHotspots {
                 if (gameFrame != null) {
                     byGameFrame.merge(gameFrame, 1, Integer::sum);
                 }
-                boolean inWindow = windowStart == null || windowEnd == null
-                        || (!event.getStartTime().isBefore(windowStart)
-                                && !event.getStartTime().isAfter(windowEnd));
                 if (!inWindow) {
                     continue;
                 }
@@ -235,7 +244,12 @@ public final class JfrHotspots {
 
     private static String threadName(RecordedEvent event) {
         try {
-            RecordedThread thread = event.getThread("eventThread");
+            // ExecutionSample carries the thread in "sampledThread"; lock and
+            // park events use "eventThread".
+            RecordedThread thread = event.getThread("sampledThread");
+            if (thread == null) {
+                thread = event.getThread("eventThread");
+            }
             if (thread == null) {
                 return "?";
             }
@@ -245,18 +259,28 @@ public final class JfrHotspots {
             }
             String name = thread.getOSName();
             return name == null ? "?" : name;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException failure) {
+            if (threadLookupFailures++ < 1) {
+                System.out.println("VOXELCORE_JFR_THREAD_LOOKUP_FAILED "
+                        + failure.getClass().getSimpleName() + ": "
+                        + failure.getMessage());
+            }
             return "?";
         }
     }
 
+    private static int threadLookupFailures;
+
     private static String stageOf(List<RecordedFrame> frames) {
-        for (RecordedFrame frame : frames) {
-            String name = frameName(frame);
-            if (!name.contains(GAME_PACKAGE)) {
-                continue;
-            }
-            for (String[] rule : STAGE_RULES) {
+        // Match against every frame, not just the top game frame: a terrain
+        // write is still terrain even though its top frame is PalettedContainer.
+        // Rule order is the priority when several stages appear in one stack.
+        for (String[] rule : STAGE_RULES) {
+            for (RecordedFrame frame : frames) {
+                String name = frameName(frame);
+                if (!name.contains(GAME_PACKAGE)) {
+                    continue;
+                }
                 for (int i = 1; i < rule.length; i++) {
                     if (name.contains(rule[i])) {
                         return rule[0];
