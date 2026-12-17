@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id "java"
 }
@@ -83,42 +85,47 @@ tasks.register("agentSmokeTest", JavaExec) {
 // Verifies the vanilla entry rule against a real Minecraft client jar.
 // Uses -PminecraftClientJar=<path> when given; otherwise downloads the pinned
 // 26.3 client jar from Mojang's public metadata into the build directory.
-import groovy.json.JsonSlurper
-
 def minecraftClientJarProvider = providers.gradleProperty("minecraftClientJar")
+def cachedClientJar = layout.buildDirectory.file("mc-cache/26.3.jar")
+
+tasks.register("fetchMinecraftClientJar") {
+    outputs.upToDateWhen { false }
+    doLast {
+        if (minecraftClientJarProvider.present) {
+            File supplied = new File(minecraftClientJarProvider.get())
+            if (!supplied.isFile()) {
+                throw new GradleException("Minecraft client jar not found: " + supplied)
+            }
+            return
+        }
+        File target = cachedClientJar.get().asFile
+        if (target.isFile() && target.length() > 40_000_000L) {
+            return
+        }
+        target.parentFile.mkdirs()
+        def manifest = new JsonSlurper().parse(new URL(
+                "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))
+        def entry = manifest.versions.find { it.id == "26.3" }
+        if (entry == null) {
+            throw new GradleException("Minecraft 26.3 is not listed in the official manifest")
+        }
+        def meta = new JsonSlurper().parse(new URL(entry.url))
+        def url = meta.downloads.client.url
+        logger.lifecycle("Downloading Minecraft 26.3 client jar from " + url)
+        new URL(url).withInputStream { input ->
+            target.withOutputStream { output -> output << input }
+        }
+    }
+}
 
 tasks.register("mcShapeCheck", JavaExec) {
-    dependsOn tasks.named("mcProbeClasses")
+    dependsOn tasks.named("mcProbeClasses"), tasks.named("fetchMinecraftClientJar")
     classpath = sourceSets.mcProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.McShapeCheck"
-
-    def jarFile = layout.buildDirectory.file("mc-cache/26.3.jar")
-    outputs.upToDateWhen { false }
     doFirst {
-        File target
-        if (minecraftClientJarProvider.present) {
-            target = new File(minecraftClientJarProvider.get())
-            if (!target.isFile()) {
-                throw new GradleException("Minecraft client jar not found: " + target)
-            }
-        } else {
-            target = jarFile.get().asFile
-            if (!target.isFile() || target.length() < 40_000_000L) {
-                target.parentFile.mkdirs()
-                def manifest = new JsonSlurper().parse(new URL(
-                        "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))
-                def entry = manifest.versions.find { it.id == "26.3" }
-                if (entry == null) {
-                    throw new GradleException("Minecraft 26.3 is not listed in the official manifest")
-                }
-                def meta = new JsonSlurper().parse(new URL(entry.url))
-                def url = meta.downloads.client.url
-                logger.lifecycle("Downloading Minecraft 26.3 client jar from " + url)
-                new URL(url).withInputStream { input ->
-                    target.withOutputStream { output -> output << input }
-                }
-            }
-        }
+        File target = minecraftClientJarProvider.present
+                ? new File(minecraftClientJarProvider.get())
+                : cachedClientJar.get().asFile
         args(target.absolutePath)
     }
 }
