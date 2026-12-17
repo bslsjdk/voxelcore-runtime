@@ -95,8 +95,8 @@ public final class ServerLiveCheck {
         Files.writeString(runDir.resolve("eula.txt"), "eula=true\n");
         Files.writeString(runDir.resolve("server.properties"), String.join("\n",
                 "online-mode=false",
-                "level-type=minecraft:flat",
-                "generate-structures=false",
+                "level-type=" + System.getProperty("voxelcore.live.levelType", "minecraft:flat"),
+                "generate-structures=" + System.getProperty("voxelcore.live.structures", "false"),
                 "view-distance=4",
                 "simulation-distance=4",
                 "spawn-protection=0",

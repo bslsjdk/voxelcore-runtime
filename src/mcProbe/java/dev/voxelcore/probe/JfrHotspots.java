@@ -37,13 +37,24 @@ public final class JfrHotspots {
             {"serialization", "SerializableChunkData", "ChunkSerializer", "RegionFile", "ChunkStorage", "RegionFileStorage", "ChunkDataSerializer"},
             {"structures", "ChunkStatusTasks.generateStructureStarts", "ChunkStatusTasks.generateStructureReferences", "ChunkStatusTasks.createStructures", "ChunkStatusTasks.tryGenerateStructure", "ChunkStatusTasks.fetchReferences", "ChunkStatusTasks.createReferences", "StructureStart", "StructureCheck", "JigsawPlacement", "StructureTemplate", "StructurePoolElement"},
             {"biomes", "ChunkStatusTasks.generateBiomes", "ChunkStatusTasks.createBiomes", "ChunkStatusTasks.doCreateBiomes", "BiomeManager", "MultiNoiseBiomeSource", "Climate"},
-            {"terrain", "NoiseBasedChunkGenerator.buildTerrain", "NoiseBasedChunkGenerator.doFill", "NoiseChunk", "DensityFunctions", "DensityFunction", "Aquifer", "NoiseRouter", "Blender", "ChunkNoiseSampler"},
+            // 26.3 has no separate SURFACE / CARVERS chunk status: surface rules
+            // and carvers run inside the terrain step, so their frames have to
+            // be checked before the generic terrain rule or they never win.
             {"surface", "ChunkStatusTasks.buildSurface", "SurfaceSystem", "SurfaceRules", "NoiseBasedChunkGenerator.buildSurface"},
             {"carvers", "ChunkStatusTasks.generateCarvers", "ChunkStatusTasks.applyCarvingMask", "CarvingContext", "CaveWorldCarver", "CanyonWorldCarver", "WorldCarver"},
+            {"terrain", "NoiseBasedChunkGenerator.buildTerrain", "NoiseBasedChunkGenerator.doFill", "NoiseChunk", "DensityFunctions", "DensityFunction", "Aquifer", "NoiseRouter", "Blender", "ChunkNoiseSampler"},
             {"features", "ChunkStatusTasks.generateFeatures", "ChunkGenerator.applyBiomeDecoration", "PlacementModifier", "FeaturePlacementContext", "Feature.", "OreConfiguration", "TreeFeature"},
             {"light", "ChunkStatusTasks.initializeLight", "ChunkStatusTasks.light", "LightEngine", "SkyLightEngine", "BlockLightEngine", "LayerLightEngine", "ChunkSkyLightSources"},
             {"spawn", "ChunkStatusTasks.generateSpawn", "NaturalSpawner"},
             {"heightmap", "Heightmap", "ChunkStatusTasks.full"},
+            // Lowest priority: the generation scheduler frames appear in the
+            // outer loop of almost every stack, so they only win when no real
+            // generation stage was found.
+            {"scheduling", "ChunkGenerationTask", "GenerationChunkHolder",
+                    "ChunkMap.acquireGeneration", "ChunkMap.schedule",
+                    "ChunkHolder", "ChunkTaskDispatcher", "ChunkQueue",
+                    "ChunkMap.generation", "ChunkGenerationTask$ChunkGenerationTask",
+                    "ServerChunkCache", "ChunkMap.tick"},
     };
 
     private JfrHotspots() {
@@ -82,6 +93,12 @@ public final class JfrHotspots {
         Map<String, Long> allocationByFrame = new HashMap<>();
         Map<String, Integer> samplesByThread = new HashMap<>();
         Map<String, Integer> samplesByStage = new HashMap<>();
+        // Window-scoped views: the all-samples maps include world startup
+        // (resource loading, registry parsing), which is not chunk generation.
+        Map<String, Integer> windowTopFrame = new HashMap<>();
+        Map<String, Integer> windowGameFrame = new HashMap<>();
+        Map<String, Integer> otherByFrame = new HashMap<>();
+        Map<String, long[]> parkByThread = new HashMap<>();
         Set<String> distinctThreads = new HashSet<>();
         int samples = 0;
         int windowSamples = 0;
@@ -96,6 +113,7 @@ public final class JfrHotspots {
         double cpuMachineTotalSum = 0;
         double cpuJvmSum = 0;
         int cpuSamples = 0;
+        Map<String, Double> threadCpuSeconds = new HashMap<>();
 
         try (RecordingFile file = new RecordingFile(profile)) {
             while (file.hasMoreEvents()) {
@@ -122,15 +140,39 @@ public final class JfrHotspots {
                     }
                     continue;
                 }
+                if ("jdk.ThreadCPULoad".equals(eventName)) {
+                    if (!inWindow) {
+                        continue;
+                    }
+                    try {
+                        String cpuThread = threadName(event);
+                        double used = event.getFloat("user") + event.getFloat("system");
+                        threadCpuSeconds.merge(cpuThread, used, Double::sum);
+                    } catch (RuntimeException ignored) {
+                        // Optional event.
+                    }
+                    continue;
+                }
                 if ("jdk.ThreadPark".equals(eventName)) {
                     if (!inWindow) {
                         continue;
                     }
                     parkEvents++;
+                    long parkDuration = 0L;
                     try {
-                        parkNanos += event.getDuration().toNanos();
+                        parkDuration = event.getDuration().toNanos();
+                        parkNanos += parkDuration;
                     } catch (RuntimeException ignored) {
                         // Duration missing on a truncated event.
+                    }
+                    try {
+                        String parkedBy = threadName(event);
+                        long[] slot = parkByThread.computeIfAbsent(
+                                parkedBy, key -> new long[2]);
+                        slot[0]++;
+                        slot[1] += parkDuration;
+                    } catch (RuntimeException ignored) {
+                        // Thread lookup is best effort.
                     }
                     continue;
                 }
@@ -208,7 +250,15 @@ public final class JfrHotspots {
                 } else if (threadName.startsWith("Server thread")) {
                     serverThreadSamples++;
                 }
-                samplesByStage.merge(stageOf(frames), 1, Integer::sum);
+                windowTopFrame.merge(frameName(frames.get(0)), 1, Integer::sum);
+                if (gameFrame != null) {
+                    windowGameFrame.merge(gameFrame, 1, Integer::sum);
+                }
+                String stage = stageOf(frames);
+                samplesByStage.merge(stage, 1, Integer::sum);
+                if ("other".equals(stage) && gameFrame != null) {
+                    otherByFrame.merge(gameFrame, 1, Integer::sum);
+                }
             }
         }
 
@@ -218,8 +268,13 @@ public final class JfrHotspots {
                 + " profile=" + profile.getFileName());
         printTop("top frames", byTopFrame, samples, 15);
         printTop("game frames", byGameFrame, samples, 15);
+        printTop("window top frames", windowTopFrame, windowSamples, 15);
+        printTop("window game frames", windowGameFrame, windowSamples, 15);
         printThreads(samplesByThread, windowSamples);
         printStages(samplesByStage, windowSamples);
+        printTop("stage=other breakdown", otherByFrame, windowSamples, 12);
+        printParkThreads(parkByThread);
+        printThreadCpu(threadCpuSeconds);
         int workerThreads = 0;
         for (String name : distinctThreads) {
             if (name.startsWith("Worker-Main")) {
@@ -300,6 +355,36 @@ public final class JfrHotspots {
             double share = samples == 0 ? 0 : entry.getValue() * 100.0 / samples;
             System.out.printf("#%02d %5.1f%% (%d) %s%n",
                     i + 1, share, entry.getValue(), entry.getKey());
+        }
+    }
+
+    private static void printParkThreads(Map<String, long[]> byThread) {
+        List<Map.Entry<String, long[]>> entries = new ArrayList<>(byThread.entrySet());
+        entries.sort((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]));
+        System.out.println("--- park by thread (window) ---");
+        for (int i = 0; i < Math.min(8, entries.size()); i++) {
+            Map.Entry<String, long[]> entry = entries.get(i);
+            System.out.printf("#%02d events=%d parkMs=%.1f %s%n",
+                    i + 1, entry.getValue()[0], entry.getValue()[1] / 1e6,
+                    entry.getKey());
+        }
+    }
+
+    private static void printThreadCpu(Map<String, Double> secondsByThread) {
+        List<Map.Entry<String, Double>> entries =
+                new ArrayList<>(secondsByThread.entrySet());
+        entries.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+        System.out.println("--- cpu seconds by thread (window) ---");
+        double total = 0;
+        for (Map.Entry<String, Double> entry : entries) {
+            total += entry.getValue();
+        }
+        for (int i = 0; i < Math.min(10, entries.size()); i++) {
+            Map.Entry<String, Double> entry = entries.get(i);
+            System.out.printf("#%02d %.2fs (%.1f%%) %s%n",
+                    i + 1, entry.getValue(),
+                    total == 0 ? 0 : entry.getValue() * 100.0 / total,
+                    entry.getKey());
         }
     }
 
