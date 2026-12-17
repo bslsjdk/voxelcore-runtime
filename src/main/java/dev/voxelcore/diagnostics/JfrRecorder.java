@@ -8,16 +8,18 @@ import java.nio.file.Path;
 import java.util.Objects;
 
 /**
- * Records a JFR profile for the game process.
+ * Records a JFR profile for the game process into a file.
  *
- * <p>Sampling is the only source of truth for which paths are hot. The
- * recording starts when the game entry point is reached and is dumped to the
- * configured file on shutdown, or on demand through {@link #dump()}.</p>
+ * <p>Sampling is the only source of truth for which paths are hot, so the
+ * recording is streamed to disk as it runs rather than kept in memory. A
+ * disk-backed recording survives an abrupt JVM exit: JFR finalizes the file
+ * itself during shutdown, so the profile is not lost if the game is killed
+ * before a shutdown hook runs.</p>
  */
 public final class JfrRecorder {
     private final Path output;
     private Recording recording;
-    private boolean dumped;
+    private boolean stopped;
 
     private JfrRecorder(Path output, Recording recording) {
         this.output = output;
@@ -35,9 +37,11 @@ public final class JfrRecorder {
             throw new IllegalStateException(
                     "cannot create profile directory for " + normalized, failure);
         }
+
         Recording recording = new Recording();
         recording.setName("voxelcore");
-        recording.setToDisk(false);
+        recording.setDestination(normalized);
+        recording.setToDisk(true);
         recording.start();
         return new JfrRecorder(normalized, recording);
     }
@@ -46,24 +50,25 @@ public final class JfrRecorder {
         return output;
     }
 
+    /**
+     * Flushes the recording to its destination file. Safe to call more than
+     * once, and safe to call when the JVM is already shutting down.
+     */
     public synchronized void dump() {
-        if (dumped || recording == null) {
+        if (stopped || recording == null) {
             return;
         }
-        dumped = true;
+        stopped = true;
         try {
-            // An in-memory recording must be dumped before it is stopped;
-            // stopping it first discards the recorded data.
-            recording.dump(output);
             recording.stop();
         } catch (Exception failure) {
             throw new IllegalStateException(
-                    "failed to dump JFR profile to " + output, failure);
+                    "failed to finish JFR profile " + output, failure);
         } finally {
             try {
                 recording.close();
             } catch (Exception ignored) {
-                // Closing a stopped recording has no effect on the dump.
+                // The destination file has already been finalized by stop().
             }
             recording = null;
         }
