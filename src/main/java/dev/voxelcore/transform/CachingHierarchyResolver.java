@@ -54,7 +54,9 @@ public final class CachingHierarchyResolver implements ClassHierarchyResolver {
                 if ((model.flags().flagsMask() & ClassFile.ACC_INTERFACE) != 0) {
                     return ClassHierarchyInfo.ofInterface();
                 }
-                ClassDesc superClass = model.superclass().orElse(OBJECT);
+                ClassDesc superClass = model.superclass()
+                        .map(entry -> entry.asSymbol())
+                        .orElse(OBJECT);
                 return ClassHierarchyInfo.ofClass(superClass);
             } catch (RuntimeException ignored) {
                 // Fall through to the fallback resolver.
