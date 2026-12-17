@@ -172,6 +172,7 @@ jobs:
             -Dvoxelcore.live.levelType=minecraft:normal \
             -Dvoxelcore.live.structures=true \
             -Dvoxelcore.live.xmx=2G \
+            -Dvoxelcore.live.assertWorldGen=true \
             -Dvoxelcore.live.holdSeconds=240
 
       - name: Upload logs and profiles

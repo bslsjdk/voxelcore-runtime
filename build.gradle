@@ -144,6 +144,8 @@ tasks.register("serverLiveCheck", JavaExec) {
             providers.systemProperty("voxelcore.live.structures").getOrElse("false"))
     systemProperty("voxelcore.live.xmx",
             providers.systemProperty("voxelcore.live.xmx").getOrElse("1G"))
+    systemProperty("voxelcore.live.assertWorldGen",
+            providers.systemProperty("voxelcore.live.assertWorldGen").getOrElse("false"))
     args(
             tasks.named("jar", Jar).get().archiveFile.get().asFile.absolutePath,
             layout.buildDirectory.file("mc-cache/26.3-server.jar").get().asFile.absolutePath,

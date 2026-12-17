@@ -60,6 +60,68 @@ public final class JfrHotspots {
     private JfrHotspots() {
     }
 
+    /**
+     * Which chunk generator produced the chunks inside the batch window.
+     *
+     * <p>A leftover world directory keeps its old level.dat generator, so a
+     * level-type change silently does nothing. Counting generator frames in
+     * the measured window is the only proof of what actually generated.
+     */
+    public static String windowGenerator(Path profile) throws Exception {
+        Instant windowStart = null;
+        Instant windowEnd = null;
+        try (RecordingFile file = new RecordingFile(profile)) {
+            while (file.hasMoreEvents()) {
+                RecordedEvent event = file.readEvent();
+                if (!MARKER_EVENT.equals(event.getEventType().getName())) {
+                    continue;
+                }
+                String label = event.getString("label");
+                if ("batch-start".equals(label)) {
+                    windowStart = event.getStartTime();
+                } else if ("batch-end".equals(label)) {
+                    windowEnd = event.getStartTime();
+                }
+            }
+        }
+        int noise = 0;
+        int flat = 0;
+        try (RecordingFile file = new RecordingFile(profile)) {
+            while (file.hasMoreEvents()) {
+                RecordedEvent event = file.readEvent();
+                if (!"jdk.ExecutionSample".equals(event.getEventType().getName())) {
+                    continue;
+                }
+                if (windowStart != null && windowEnd != null
+                        && (event.getStartTime().isBefore(windowStart)
+                                || event.getStartTime().isAfter(windowEnd))) {
+                    continue;
+                }
+                RecordedStackTrace trace = event.getStackTrace();
+                if (trace == null) {
+                    continue;
+                }
+                boolean sawNoise = false;
+                boolean sawFlat = false;
+                for (RecordedFrame frame : trace.getFrames()) {
+                    String name = frameName(frame);
+                    if (name.contains("NoiseBasedChunkGenerator")) {
+                        sawNoise = true;
+                    } else if (name.contains("FlatLevelSource")) {
+                        sawFlat = true;
+                    }
+                }
+                if (sawNoise) {
+                    noise++;
+                } else if (sawFlat) {
+                    flat++;
+                }
+            }
+        }
+        return "noise=" + noise + " flat=" + flat
+                + (noise > 0 ? " generator=noise" : flat > 0 ? " generator=flat" : " generator=unknown");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 1) {
             throw new IllegalArgumentException("usage: JfrHotspots <profile.jfr>");

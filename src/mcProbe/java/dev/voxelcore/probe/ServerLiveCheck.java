@@ -78,6 +78,22 @@ public final class ServerLiveCheck {
         System.out.println("VOXELCORE_LIVE_AB_DONE runs=" + abRuns);
     }
 
+    private static void deleteTree(Path dir) throws java.io.IOException {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.delete(path);
+                } catch (java.io.IOException ignored) {
+                    // Best effort; a stale world would be caught by the
+                    // level-type assertion below.
+                }
+            });
+        }
+    }
+
     private static String stripJfr(String name) {
         return name.endsWith(".jfr")
                 ? name.substring(0, name.length() - 4) : name;
@@ -89,13 +105,21 @@ public final class ServerLiveCheck {
             Path runDir,
             Path profile,
             boolean optimizePalette) throws Exception {
+        // A leftover world directory keeps its old generator settings:
+        // server.properties level-type is ignored once level.dat exists, so
+        // the batch would silently run on the previous world's terrain.
+        deleteTree(runDir);
         Files.createDirectories(runDir);
         Files.createDirectories(profile.getParent());
         Files.deleteIfExists(profile);
         Files.writeString(runDir.resolve("eula.txt"), "eula=true\n");
+        String levelType = System.getProperty("voxelcore.live.levelType", "minecraft:flat");
+        System.out.println("VOXELCORE_LIVE_PROPS levelType=" + levelType
+                + " structures=" + System.getProperty("voxelcore.live.structures", "false")
+                + " xmx=" + System.getProperty("voxelcore.live.xmx", "1G"));
         Files.writeString(runDir.resolve("server.properties"), String.join("\n",
                 "online-mode=false",
-                "level-type=" + System.getProperty("voxelcore.live.levelType", "minecraft:flat"),
+                "level-type=" + levelType,
                 "generate-structures=" + System.getProperty("voxelcore.live.structures", "false"),
                 "view-distance=4",
                 "simulation-distance=4",
@@ -274,6 +298,23 @@ public final class ServerLiveCheck {
         if (!Files.isRegularFile(profile) || Files.size(profile) == 0L) {
             throw new IllegalStateException(
                     "no JFR profile was written to " + profile);
+        }
+
+        if (Boolean.getBoolean("voxelcore.live.assertWorldGen")) {
+            // A reused world directory keeps its old level.dat generator, so a
+            // level-type change silently does nothing. Assert the generator
+            // that actually ran by counting generator frames in the window.
+            String wanted = System.getProperty("voxelcore.live.levelType", "");
+            String gen = JfrHotspots.windowGenerator(profile);
+            boolean wantFlat = wanted.endsWith(":flat") || wanted.equals("flat");
+            boolean ok = wantFlat ? gen.contains("generator=flat")
+                    : gen.contains("generator=noise");
+            System.out.println("VOXELCORE_LIVE_WORLDGEN levelType=" + wanted
+                    + " " + gen);
+            if (!ok) {
+                throw new IllegalStateException("world generator mismatch: asked "
+                        + wanted + " but window shows " + gen);
+            }
         }
 
         if (!sawSummary) {
