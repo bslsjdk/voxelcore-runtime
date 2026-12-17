@@ -4,6 +4,10 @@ plugins {
     id "java"
 }
 
+repositories {
+    mavenCentral()
+}
+
 group = "dev.voxelcore"
 version = providers.gradleProperty("voxelcore_version").get()
 
@@ -12,6 +16,12 @@ java {
         languageVersion = JavaLanguageVersion.of(25)
     }
     withSourcesJar()
+}
+
+dependencies {
+    // Bytecode editing for transformation rules. ASM is a plain library
+    // dependency of the agent; it is not a Minecraft mod loader or API.
+    implementation "org.ow2.asm:asm:9.8"
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -40,6 +50,12 @@ sourceSets {
 }
 
 tasks.named("jar", Jar) {
+    // The agent JAR is loaded on its own by -javaagent, so its bytecode
+    // editing dependency has to travel inside it.
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes(
                 "Premain-Class": "dev.voxelcore.bootstrap.VoxelCoreAgent",

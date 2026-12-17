@@ -1,13 +1,9 @@
 package dev.voxelcore.probe;
 
 import dev.voxelcore.api.transform.ClassTransformRule;
-import dev.voxelcore.transform.CachingHierarchyResolver;
-import dev.voxelcore.transform.LenientHierarchyResolver;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 
-import java.io.InputStream;
-import java.lang.classfile.ClassHierarchyResolver;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,8 +56,7 @@ public final class McShapeCheck {
             }
             original = zip.getInputStream(entry).readAllBytes();
         }
-        checkEntry(jar, new VanillaMainIntegrationRule(lenientJarResolver(jar)),
-                original, false);
+        checkEntry(jar, new VanillaMainIntegrationRule(), original, false);
     }
 
     private static void checkServerJar(Path jar) throws Exception {
@@ -83,11 +78,7 @@ public final class McShapeCheck {
                 }
                 original = inner.getInputStream(entry).readAllBytes();
             }
-            ClassTransformRule rule = new VanillaServerMainIntegrationRule(
-                    "voxelcore.vanilla.server-main",
-                    VanillaServerMainIntegrationRule.TARGET,
-                    lenientJarResolver(temp));
-            checkEntry(jar, rule, original, true);
+            checkEntry(jar, new VanillaServerMainIntegrationRule(), original, true);
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -117,27 +108,6 @@ public final class McShapeCheck {
         System.out.println("VOXELCORE_MC_SHAPE_ENTRY_OK rule=" + rule.id()
                 + " bytes=" + original.length + " -> " + transformed.length
                 + " jar=" + jar.getFileName() + (server ? " (bundled server)" : ""));
-    }
-
-    private static ClassHierarchyResolver lenientJarResolver(Path jar) throws Exception {
-        ZipFile zip = new ZipFile(jar.toFile());
-        ClassHierarchyResolver base = new CachingHierarchyResolver(desc -> {
-            String name = desc.descriptorString();
-            if (name.startsWith("L") && name.endsWith(";")) {
-                name = name.substring(1, name.length() - 1);
-            }
-            ZipEntry entry = zip.getEntry(name + ".class");
-            if (entry == null) {
-                return null;
-            }
-            try (InputStream stream = zip.getInputStream(entry)) {
-                return stream.readAllBytes();
-            } catch (Exception failure) {
-                throw new IllegalStateException(
-                        "cannot read class file for " + name, failure);
-            }
-        }, ClassHierarchyResolver.defaultResolver());
-        return new LenientHierarchyResolver(base).cached();
     }
 
     /**

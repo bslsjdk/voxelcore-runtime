@@ -1,14 +1,11 @@
 package dev.voxelcore.transform;
 
 import dev.voxelcore.api.transform.ClassTransformRule;
-
-import java.lang.classfile.ClassFile;
-import java.lang.classfile.ClassHierarchyResolver;
-import java.lang.classfile.ClassTransform;
-import java.lang.constant.ClassDesc;
-import java.lang.constant.MethodTypeDesc;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 /**
  * Injects the VoxelCore startup hand-off at the head of a game entry point's
@@ -18,37 +15,31 @@ import java.util.concurrent.atomic.AtomicInteger;
  * other game class has been initialized yet. Module transformation rules
  * registered from this point apply to every class the game loads later.</p>
  *
+ * <p>The call is inserted at offset 0 of the method, where the stack is empty
+ * and no branch can target it. The existing stack map frames therefore stay
+ * valid once their offsets shift, so frames are copied verbatim instead of
+ * being recomputed. That keeps transformation fast and independent of the
+ * game's class hierarchy, which is not loadable while classes are being
+ * defined.</p>
+ *
  * <p>This rule is shape-specific. If the target method is missing or
  * duplicated, the transformation is abandoned and the game fails to start with
  * an explicit message.</p>
- *
- * <p>Producing a valid stack map table for the transformed class needs the
- * class hierarchy of the types used in the method's exception handlers. The
- * resolver is taken from the game's own class files (resource parsing) so no
- * game class has to be loaded during transformation.</p>
  */
 public class EntryPointRule implements ClassTransformRule {
     private static final String MAIN_NAME = "main";
     private static final String MAIN_DESCRIPTOR = "([Ljava/lang/String;)V";
-    private static final ClassDesc AGENT_CLASS =
-            ClassDesc.of("dev.voxelcore.bootstrap.VoxelCoreAgent");
-    private static final MethodTypeDesc CALLBACK_TYPE =
-            MethodTypeDesc.ofDescriptor("()V");
+    private static final String AGENT_INTERNAL_NAME =
+            "dev/voxelcore/bootstrap/VoxelCoreAgent";
+    private static final String CALLBACK_NAME = "onGameMainEnter";
+    private static final String CALLBACK_DESCRIPTOR = "()V";
 
     private final String ruleId;
     private final String targetClass;
-    private final ClassHierarchyResolver suppliedResolver;
-    private volatile ClassHierarchyResolver cachedResolver;
 
     public EntryPointRule(String ruleId, String targetClass) {
-        this(ruleId, targetClass, null);
-    }
-
-    public EntryPointRule(
-            String ruleId, String targetClass, ClassHierarchyResolver suppliedResolver) {
         this.ruleId = ruleId;
         this.targetClass = targetClass;
-        this.suppliedResolver = suppliedResolver;
     }
 
     @Override
@@ -63,62 +54,45 @@ public class EntryPointRule implements ClassTransformRule {
 
     @Override
     public byte[] transform(byte[] originalClassBytes) {
-        ClassFile classFile = ClassFile.of(
-                ClassFile.ClassHierarchyResolverOption.of(resolver()));
-        var model = classFile.parse(originalClassBytes);
+        ClassReader reader = new ClassReader(originalClassBytes);
+        ClassWriter writer = new ClassWriter(reader, 0);
+        int[] matches = new int[1];
 
-        AtomicInteger matchingMethods = new AtomicInteger();
-        AtomicBoolean injected = new AtomicBoolean();
-
-        ClassTransform transform = ClassTransform.transformingMethodBodies(
-                method -> {
-                    boolean matches = method.methodName().stringValue().equals(MAIN_NAME)
-                            && method.methodType().stringValue().equals(MAIN_DESCRIPTOR);
-                    if (matches) {
-                        matchingMethods.incrementAndGet();
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(
+                    int access,
+                    String name,
+                    String descriptor,
+                    String signature,
+                    String[] exceptions) {
+                MethodVisitor delegate = super.visitMethod(
+                        access, name, descriptor, signature, exceptions);
+                if (!MAIN_NAME.equals(name) || !MAIN_DESCRIPTOR.equals(descriptor)) {
+                    return delegate;
+                }
+                matches[0]++;
+                return new MethodVisitor(Opcodes.ASM9, delegate) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                AGENT_INTERNAL_NAME,
+                                CALLBACK_NAME,
+                                CALLBACK_DESCRIPTOR,
+                                false);
                     }
-                    return matches;
-                },
-                (builder, element) -> {
-                    if (injected.compareAndSet(false, true)) {
-                        builder.invokestatic(AGENT_CLASS, "onGameMainEnter", CALLBACK_TYPE);
-                    }
-                    builder.with(element);
-                });
+                };
+            }
+        };
 
-        byte[] transformed = classFile.transformClass(model, transform);
-        if (matchingMethods.get() != 1) {
+        reader.accept(visitor, 0);
+        if (matches[0] != 1) {
             throw new IllegalStateException(
                     "unsupported " + targetClass + " main shape: expected one "
-                            + MAIN_DESCRIPTOR + " method, found " + matchingMethods.get());
+                            + MAIN_DESCRIPTOR + " method, found " + matches[0]);
         }
-        return transformed;
-    }
-
-    private static byte[] readClassBytes(java.lang.constant.ClassDesc desc) {
-        String name = desc.descriptorString();
-        if (name.startsWith("L") && name.endsWith(";")) {
-            name = name.substring(1, name.length() - 1);
-        }
-        try (java.io.InputStream stream = ClassLoader.getSystemClassLoader()
-                .getResourceAsStream(name + ".class")) {
-            return stream == null ? null : stream.readAllBytes();
-        } catch (java.io.IOException failure) {
-            return null;
-        }
-    }
-
-    private ClassHierarchyResolver resolver() {
-        ClassHierarchyResolver resolver = cachedResolver;
-        if (resolver != null) {
-            return resolver;
-        }
-        resolver = suppliedResolver != null
-                ? suppliedResolver
-                : new LenientHierarchyResolver(new CachingHierarchyResolver(
-                        EntryPointRule::readClassBytes,
-                        ClassHierarchyResolver.defaultResolver())).cached();
-        cachedResolver = resolver;
-        return resolver;
+        return writer.toByteArray();
     }
 }
