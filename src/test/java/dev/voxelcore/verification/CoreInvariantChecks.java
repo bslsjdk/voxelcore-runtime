@@ -1,15 +1,15 @@
 package dev.voxelcore.verification;
 
+import dev.voxelcore.api.module.ModuleDescriptor;
+import dev.voxelcore.runtime.module.ModuleGraph;
 import dev.voxelcore.transform.ClassTransformRule;
 import dev.voxelcore.transform.TransformRegistry;
 import dev.voxelcore.transform.VoxelCoreTransformer;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
-/**
- * Dependency-free invariant checks for the loader core.
- */
 public final class CoreInvariantChecks {
     private CoreInvariantChecks() {
     }
@@ -21,6 +21,12 @@ public final class CoreInvariantChecks {
         runsTransformationRulesAsAnOrderedPipeline();
         skipsClassesWithoutRules();
         abortsTheEntirePipelineWhenOneRuleFails();
+
+        ordersModulesDependencyFirst();
+        producesStableModuleOrder();
+        rejectsDuplicateModuleIds();
+        rejectsMissingModuleDependencies();
+        rejectsModuleDependencyCycles();
 
         System.out.println("VOXELCORE_CORE_CHECKS_OK");
     }
@@ -92,49 +98,75 @@ public final class CoreInvariantChecks {
         byte[] result = transformer.transform(
                 null, null, "sample/Target", null, null, original);
 
-        check(result == null,
-                "a failed pipeline must return no transformation, not partial bytes");
+        check(result == null, "failed pipelines must not return partial bytes");
         check(original[0] == 40, "the original input must remain unchanged");
+    }
+
+    private static void ordersModulesDependencyFirst() {
+        List<ModuleDescriptor> result = ModuleGraph.resolve(List.of(
+                new ModuleDescriptor("renderer", "0.1.0", List.of("base", "lighting")),
+                new ModuleDescriptor("lighting", "0.1.0", List.of("base")),
+                new ModuleDescriptor("base", "0.1.0")));
+
+        check(result.stream().map(ModuleDescriptor::id).toList()
+                        .equals(List.of("base", "lighting", "renderer")),
+                "dependencies must initialize before dependents");
+    }
+
+    private static void producesStableModuleOrder() {
+        ModuleDescriptor base = new ModuleDescriptor("base", "0.1.0");
+        ModuleDescriptor input = new ModuleDescriptor("input", "0.1.0");
+        ModuleDescriptor renderer =
+                new ModuleDescriptor("renderer", "0.1.0", List.of("base"));
+
+        List<String> first = ModuleGraph.resolve(List.of(renderer, input, base))
+                .stream().map(ModuleDescriptor::id).toList();
+        List<String> second = ModuleGraph.resolve(List.of(base, renderer, input))
+                .stream().map(ModuleDescriptor::id).toList();
+
+        check(first.equals(second), "input order must not affect independent modules");
+    }
+
+    private static void rejectsDuplicateModuleIds() {
+        expectThrows(IllegalArgumentException.class, () -> ModuleGraph.resolve(List.of(
+                new ModuleDescriptor("renderer", "0.1.0"),
+                new ModuleDescriptor("renderer", "0.2.0"))));
+    }
+
+    private static void rejectsMissingModuleDependencies() {
+        expectThrows(IllegalArgumentException.class, () -> ModuleGraph.resolve(List.of(
+                new ModuleDescriptor("renderer", "0.1.0", List.of("missing")))));
+    }
+
+    private static void rejectsModuleDependencyCycles() {
+        expectThrows(IllegalArgumentException.class, () -> ModuleGraph.resolve(List.of(
+                new ModuleDescriptor("alpha", "0.1.0", List.of("beta")),
+                new ModuleDescriptor("beta", "0.1.0", List.of("gamma")),
+                new ModuleDescriptor("gamma", "0.1.0", List.of("alpha")))));
     }
 
     private static ClassTransformRule rule(
             String id,
             String target,
-            java.util.function.Function<byte[], byte[]> operation) {
+            Function<byte[], byte[]> operation) {
         Objects.requireNonNull(operation, "operation");
-
         return new ClassTransformRule() {
-            @Override
-            public String id() {
-                return id;
-            }
-
-            @Override
-            public String targetClassInternalName() {
-                return target;
-            }
-
-            @Override
-            public byte[] transform(byte[] originalClassBytes) {
-                return operation.apply(originalClassBytes);
-            }
+            @Override public String id() { return id; }
+            @Override public String targetClassInternalName() { return target; }
+            @Override public byte[] transform(byte[] bytes) { return operation.apply(bytes); }
         };
     }
 
-    private static void expectThrows(
-            Class<? extends Throwable> expectedType,
-            Runnable operation) {
+    private static void expectThrows(Class<? extends Throwable> expected, Runnable operation) {
         try {
             operation.run();
         } catch (Throwable actual) {
-            if (expectedType.isInstance(actual)) {
+            if (expected.isInstance(actual)) {
                 return;
             }
-            throw new AssertionError(
-                    "expected " + expectedType.getName() + " but got " + actual, actual);
+            throw new AssertionError("expected " + expected.getName() + " but got " + actual, actual);
         }
-
-        throw new AssertionError("expected exception " + expectedType.getName());
+        throw new AssertionError("expected exception " + expected.getName());
     }
 
     private static void check(boolean condition, String message) {

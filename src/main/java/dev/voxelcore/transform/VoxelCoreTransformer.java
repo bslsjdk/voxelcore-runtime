@@ -47,11 +47,11 @@ public final class VoxelCoreTransformer implements ClassFileTransformer {
                     currentBytes = transformed;
                 }
             }
-
             return currentBytes == classfileBuffer ? null : currentBytes;
         } catch (Exception failure) {
-            System.err.println(
-                    "[VoxelCore] transformation pipeline aborted for " + className);
+            System.err.println("[VoxelCore] transformation pipeline aborted for "
+                    + className + ": " + failure.getClass().getSimpleName()
+                    + ": " + failure.getMessage());
             if (Boolean.getBoolean("voxelcore.debug.transform")) {
                 failure.printStackTrace(System.err);
             }

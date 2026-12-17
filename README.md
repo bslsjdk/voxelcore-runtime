@@ -2,23 +2,25 @@
 
 VoxelCore is a Java-first, startup-time injection loader and runtime enhancement framework for Minecraft Java Edition 26.3.
 
-**Status: first injection prototype committed; external CI has not yet returned a run result.** The loader now has a JVM `premain` entrypoint, a target-filtered transformation registry, an ordered rule pipeline, core invariant checks, and a separate-JVM bytecode transformation probe. No Minecraft class is transformed yet, and no performance improvement is claimed.
+**Status: early loader prototype.** The JVM agent, targeted class transformation pipeline, Fabric 0.20.1 Knot hand-off, module discovery, dependency ordering, and module class loading are implemented. CI verifies these mechanisms with a separate JVM and a separately packaged test module. A live Minecraft client launch and NeoForge integration have not yet been verified. No performance improvement is claimed.
 
 ## What this project is
 
-VoxelCore enters the Minecraft JVM during startup, installs a controlled class-transformation pipeline, and will provide a runtime for independently managed enhancement modules.
+VoxelCore is a mod loader, not a mod downloader or an ordinary Fabric Mod. It enters the Minecraft JVM during startup, attaches to the game class loader, loads VoxelCore modules, and provides a controlled bytecode transformation pipeline.
 
-It is **not** a mod downloader, a normal Fabric Mod, or a reimplementation of Minecraft. The goal is to enhance the existing game installed by the player. This repository does not bundle Minecraft binaries, assets, or copied game implementation.
+It enhances the game installed by the player. This repository does not bundle Minecraft binaries, assets, or copied game implementation.
 
 ## Current architecture
 
-1. **Bootstrap agent** — `VoxelCoreAgent.premain` is called by the JVM when launched with `-javaagent`.
-2. **Transformation pipeline** — rules are explicitly registered by internal class name; rules for a class run in registration order.
-3. **Runtime core** — currently the registry and transformer boundary. Module discovery and lifecycle are not implemented yet.
-4. **Game integration** — version-specific Minecraft targets are not implemented.
-5. **Loader interoperability** — Fabric / NeoForge coexistence has not yet been verified.
+1. **Bootstrap agent** — `VoxelCoreAgent.premain` runs when the JVM starts with `-javaagent`.
+2. **Transformation pipeline** — explicitly registered class rules are applied only to matching internal class names.
+3. **Fabric adapter** — for Fabric Loader 0.20.1, the adapter hands off the target Knot class loader just before `Knot.init` returns.
+4. **Module runtime** — discovers module JARs through Java `ServiceLoader`, validates dependency metadata, and initializes modules in deterministic dependency-first order.
+5. **Module class loader** — modules currently share a child `URLClassLoader` whose parent is the game class loader.
 
-The initial implementation uses Java Instrumentation plus the JDK's `java.lang.classfile` API (available since Java 24), so the first transformation probe has no third-party bytecode-library dependency.
+For the inspected Fabric sequence and exact hand-off point, see [Fabric Loader 0.20.1 integration research](docs/research/fabric-loader-0.20.1-integration.md).
+
+The transformation implementation uses Java Instrumentation and the JDK's `java.lang.classfile` API (standard since Java 24); the core has no third-party bytecode-library dependency.
 
 ## Build and verify
 
@@ -28,7 +30,7 @@ Install JDK 25 or newer, then run:
 ./gradlew clean check build
 ```
 
-The `check` task runs dependency-free core invariant checks and launches a child JVM with the generated agent JAR. The probe registers a test-only rule and verifies that the target class returns `INJECTED` instead of `ORIGINAL`.
+The verification pipeline checks dependency graph invariants, starts a child JVM with the generated agent JAR, transforms a test class, runs the Fabric Knot hand-off fixture, loads a separate module JAR through `ServiceLoader`, and verifies that the module's transformation changes a later class.
 
 On Windows:
 
@@ -36,34 +38,39 @@ On Windows:
 gradlew.bat clean check build
 ```
 
-## Launching the agent
+## Module layout
 
-The built JAR is an agent JAR with the `Premain-Class` manifest attribute. A Java application can be started with:
+Place VoxelCore module JARs in `voxelcore/mods` under the process working directory, or set the JVM system property `-Dvoxelcore.modsDir=/absolute/path/to/mods`.
+
+A module JAR provides an implementation of `dev.voxelcore.api.module.VoxelCoreModule` through this service descriptor:
+
+```
+META-INF/services/dev.voxelcore.api.module.VoxelCoreModule
+```
+
+Each module supplies a `ModuleDescriptor` containing its ID, version, and required module IDs, then implements `onInitialize(VoxelCoreContext)`. The context exposes the target game class loader and the transformation registry. Modules should not assume Minecraft classes are initialized simply because the class loader is available.
+
+All modules currently share one class loader. Dependency isolation, optional dependencies, richer metadata, and a user-facing mod configuration UI are not implemented yet.
+
+## Launching
+
+The built JAR is a Java agent. The generic launch form is:
 
 ```sh
 java -javaagent:build/libs/voxelcore-loader-0.1.0.jar -jar application.jar
 ```
 
-This is currently a standalone JVM demonstration, not yet a ready-to-use Minecraft launcher profile. Do not add it to a live Minecraft installation until the separate-JVM probe and a no-modification game launch have both been verified.
-
-## Project layout
-
-- `src/main/java/dev/voxelcore/bootstrap`: JVM startup entrypoint.
-- `src/main/java/dev/voxelcore/transform`: rule contract, registry, and class transformer.
-- `src/test/java`: dependency-free invariant checks.
-- `src/agentProbe/java`: a child-JVM integration probe.
-- `docs/`: architecture decisions and transformation research.
+For Minecraft, the agent must be included in the launcher's JVM arguments. The Fabric adapter currently targets the inspected 0.20.1 Knot method shape. This is not yet a ready-to-use launcher profile or installer. Do not treat this prototype as compatible with every Fabric version or with NeoForge.
 
 ## Engineering constraints
 
-- Understand the full class-loading and transformation chain before changing game bytecode.
-- The bootstrap must not load Minecraft classes during its own initialization.
+- Understand the complete class-loading and transformation chain before modifying game bytecode.
 - Unmatched classes must pass through unchanged.
-- If a rule in a multi-rule pipeline fails, the entire class transformation is abandoned; partial output is never returned.
-- Preserve a reference path and behavior-parity tests for every optimization.
+- If a rule in a multi-rule pipeline fails, the entire transformation is abandoned; partial output is never returned.
+- Module initialization is dependency-ordered. If one module fails, already initialized modules are shut down in reverse order.
+- Preserve behavior-parity tests and a reference path for every optimization.
 - Measure CPU time, allocations, frame-time percentiles, and GC effects.
 - Do not add native code, `Unsafe`, JVM-private APIs, or manual machine-code patching without a demonstrated bottleneck.
-- Do not claim Fabric / NeoForge compatibility until coexistence has been tested against real launch configurations.
 
 ## License
 

@@ -1,24 +1,32 @@
 package dev.voxelcore.bootstrap;
 
+import dev.voxelcore.runtime.module.ModuleRuntime;
+import dev.voxelcore.transform.FabricKnotIntegrationRule;
 import dev.voxelcore.transform.TransformRegistry;
 import dev.voxelcore.transform.VoxelCoreTransformer;
 
 import java.lang.instrument.Instrumentation;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * JVM startup entrypoint for VoxelCore.
  *
- * <p>This is an instrumentation agent, not a Fabric mod entrypoint. It installs
- * the transformation pipeline before the application's main method runs.</p>
+ * <p>The agent installs an explicit class transformation pipeline before the
+ * launcher main method runs. The Fabric adapter later hands the prepared Knot
+ * class loader to the module runtime.</p>
  */
 public final class VoxelCoreAgent {
     private static final AtomicBoolean STARTED = new AtomicBoolean();
+    private static final AtomicBoolean FABRIC_INITIALIZING = new AtomicBoolean();
+    private static final AtomicBoolean FABRIC_READY = new AtomicBoolean();
     private static final TransformRegistry TRANSFORMS = new TransformRegistry();
 
     private static volatile Instrumentation instrumentation;
     private static volatile boolean active;
+    private static volatile ClassLoader gameClassLoader;
+    private static volatile ModuleRuntime moduleRuntime;
 
     private VoxelCoreAgent() {
     }
@@ -28,24 +36,73 @@ public final class VoxelCoreAgent {
      */
     public static void premain(String agentArguments, Instrumentation suppliedInstrumentation) {
         Objects.requireNonNull(suppliedInstrumentation, "instrumentation");
-
         if (!STARTED.compareAndSet(false, true)) {
             throw new IllegalStateException("VoxelCore agent was started more than once");
         }
 
         try {
+            TRANSFORMS.register(new FabricKnotIntegrationRule());
             suppliedInstrumentation.addTransformer(
                     new VoxelCoreTransformer(TRANSFORMS),
-                    false
-            );
+                    false);
+
             instrumentation = suppliedInstrumentation;
             active = true;
-
             System.err.println(
-                    "[VoxelCore] startup injection active; retransformation disabled; rules=0");
+                    "[VoxelCore] startup injection active; Fabric bridge armed; retransformation=false");
         } catch (RuntimeException | Error failure) {
             STARTED.set(false);
             throw failure;
+        }
+    }
+
+    /**
+     * Called from the transformed Fabric 0.20.1 Knot.init() return path.
+     * The supplied loader owns Minecraft classes and is used as the parent of
+     * the VoxelCore module class loader.
+     */
+    public static void onFabricClassLoaderReady(ClassLoader targetClassLoader) {
+        Objects.requireNonNull(targetClassLoader, "targetClassLoader");
+
+        if (FABRIC_READY.get()) {
+            if (gameClassLoader != targetClassLoader) {
+                throw new IllegalStateException(
+                        "VoxelCore received multiple, different Fabric game class loaders");
+            }
+            return;
+        }
+
+        if (!FABRIC_INITIALIZING.compareAndSet(false, true)) {
+            throw new IllegalStateException("reentrant Fabric loader initialization");
+        }
+
+        try {
+            Path modulesDirectory = Path.of(
+                            System.getProperty("voxelcore.modsDir", "voxelcore/mods"))
+                    .toAbsolutePath()
+                    .normalize();
+
+            ModuleRuntime runtime = ModuleRuntime.initialize(
+                    modulesDirectory, targetClassLoader, TRANSFORMS);
+
+            gameClassLoader = targetClassLoader;
+            moduleRuntime = runtime;
+            FABRIC_READY.set(true);
+
+            System.err.println("[VoxelCore] Fabric target class loader attached; modules="
+                    + runtime.discoveredModuleCount()
+                    + "; directory=" + modulesDirectory);
+        } catch (Throwable failure) {
+            if (failure instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(
+                    "VoxelCore module initialization failed", failure);
+        } finally {
+            FABRIC_INITIALIZING.set(false);
         }
     }
 
@@ -53,9 +110,6 @@ public final class VoxelCoreAgent {
         return active;
     }
 
-    /**
-     * Returns the registry after premain has completed.
-     */
     public static TransformRegistry transformations() {
         if (!active) {
             throw new IllegalStateException("VoxelCore agent is not active");
@@ -63,8 +117,21 @@ public final class VoxelCoreAgent {
         return TRANSFORMS;
     }
 
+    public static boolean isFabricRuntimeReady() {
+        return FABRIC_READY.get();
+    }
+
+    public static ClassLoader gameClassLoader() {
+        return gameClassLoader;
+    }
+
+    public static int loadedModuleCount() {
+        ModuleRuntime runtime = moduleRuntime;
+        return runtime == null ? 0 : runtime.discoveredModuleCount();
+    }
+
     /**
-     * Exposes only capability diagnostics, not the mutable Instrumentation handle.
+     * Exposes capability diagnostics, not the mutable Instrumentation handle.
      */
     public static boolean isRedefinitionSupported() {
         Instrumentation current = instrumentation;

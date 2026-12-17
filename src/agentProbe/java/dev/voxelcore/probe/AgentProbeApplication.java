@@ -2,19 +2,14 @@ package dev.voxelcore.probe;
 
 import dev.voxelcore.bootstrap.VoxelCoreAgent;
 import dev.voxelcore.transform.ClassTransformRule;
-
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Runs in a child JVM started with the built VoxelCore agent JAR.
- */
 public final class AgentProbeApplication {
-    private static final String TARGET =
-            "dev/voxelcore/probe/AgentProbeTarget";
+    private static final String TARGET = "dev/voxelcore/probe/AgentProbeTarget";
 
     private AgentProbeApplication() {
     }
@@ -23,22 +18,53 @@ public final class AgentProbeApplication {
         require(VoxelCoreAgent.isActive(),
                 "premain must complete before the application main method");
 
+        int initialRuleCount = VoxelCoreAgent.transformations().ruleCount();
         VoxelCoreAgent.transformations().register(new MarkerReplacementRule());
-        require(VoxelCoreAgent.transformations().ruleCount() == 1,
-                "the probe transformation rule must be registered");
+        require(VoxelCoreAgent.transformations().ruleCount() == initialRuleCount + 1,
+                "the test transformation rule must be registered");
 
-        // Do not reference AgentProbeTarget before this point: it must be
-        // transformed before the JVM defines it.
         Class<?> target = Class.forName(
                 "dev.voxelcore.probe.AgentProbeTarget",
                 true,
                 ClassLoader.getSystemClassLoader());
-
         String actual = (String) target.getMethod("marker").invoke(null);
         require("INJECTED".equals(actual),
                 "expected transformed method result, got: " + actual);
 
+        verifyFabricKnotHandoff();
+        verifyModuleDiscoveryAndTransformation();
+
         System.out.println("VOXELCORE_AGENT_SMOKE_OK");
+    }
+
+    private static void verifyFabricKnotHandoff() throws Exception {
+        Class<?> knotType = Class.forName(
+                "net.fabricmc.loader.impl.launch.knot.Knot",
+                true,
+                ClassLoader.getSystemClassLoader());
+        Object knot = knotType.getConstructor().newInstance();
+
+        ClassLoader targetLoader = (ClassLoader) knotType
+                .getMethod("init", String[].class)
+                .invoke(knot, (Object) new String[0]);
+
+        require(VoxelCoreAgent.isFabricRuntimeReady(),
+                "the transformed Knot.init return hook must initialize VoxelCore");
+        require(VoxelCoreAgent.gameClassLoader() == targetLoader,
+                "VoxelCore must retain the target game class loader");
+    }
+
+    private static void verifyModuleDiscoveryAndTransformation() throws Exception {
+        require(VoxelCoreAgent.loadedModuleCount() == 1,
+                "the probe module JAR must be discovered and initialized");
+
+        Class<?> target = Class.forName(
+                "dev.voxelcore.probe.ModuleTarget",
+                true,
+                ClassLoader.getSystemClassLoader());
+        String actual = (String) target.getMethod("marker").invoke(null);
+        require("AFTER".equals(actual),
+                "the loaded module's transformation rule must change BEFORE to AFTER");
     }
 
     private static void require(boolean condition, String message) {
@@ -48,15 +74,8 @@ public final class AgentProbeApplication {
     }
 
     private static final class MarkerReplacementRule implements ClassTransformRule {
-        @Override
-        public String id() {
-            return "probe.replace-marker";
-        }
-
-        @Override
-        public String targetClassInternalName() {
-            return TARGET;
-        }
+        @Override public String id() { return "probe.replace-marker"; }
+        @Override public String targetClassInternalName() { return TARGET; }
 
         @Override
         public byte[] transform(byte[] originalClassBytes) {
@@ -77,18 +96,14 @@ public final class AgentProbeApplication {
 
             byte[] transformed = classFile.transformClass(
                     classFile.parse(originalClassBytes), transform);
-
             if (!changed.get()) {
-                throw new IllegalStateException(
-                        "the probe method's expected string constant was not found");
+                throw new IllegalStateException("probe string constant was not found");
             }
 
-            List<VerifyError> verificationErrors = classFile.verify(transformed);
-            if (!verificationErrors.isEmpty()) {
-                throw new IllegalStateException(
-                        "transformed class failed verification: " + verificationErrors);
+            List<VerifyError> errors = classFile.verify(transformed);
+            if (!errors.isEmpty()) {
+                throw new IllegalStateException("transformed probe class failed verification: " + errors);
             }
-
             return transformed;
         }
     }

@@ -23,6 +23,13 @@ sourceSets {
         compileClasspath += sourceSets.main.output
         runtimeClasspath += output + compileClasspath
     }
+
+    moduleProbe {
+        java.srcDir "src/moduleProbe/java"
+        resources.srcDir "src/moduleProbe/resources"
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
 }
 
 tasks.named("jar", Jar) {
@@ -38,6 +45,15 @@ tasks.named("jar", Jar) {
     reproducibleFileOrder = true
 }
 
+tasks.register("moduleProbeJar", Jar) {
+    dependsOn tasks.named("moduleProbeClasses")
+    archiveFileName = "voxelcore-probe-module.jar"
+    destinationDirectory = layout.buildDirectory.dir("module-probe-mods")
+    from sourceSets.moduleProbe.output
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
 tasks.register("coreChecks", JavaExec) {
     dependsOn tasks.named("testClasses")
     classpath = sourceSets.test.runtimeClasspath
@@ -47,11 +63,17 @@ tasks.register("coreChecks", JavaExec) {
 def agentJar = tasks.named("jar", Jar).flatMap { it.archiveFile }
 
 tasks.register("agentSmokeTest", JavaExec) {
-    dependsOn tasks.named("jar"), tasks.named("agentProbeClasses")
+    dependsOn tasks.named("jar"),
+            tasks.named("agentProbeClasses"),
+            tasks.named("moduleProbeJar")
     classpath = sourceSets.agentProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.AgentProbeApplication"
+
     doFirst {
         jvmArgs("-javaagent:" + agentJar.get().asFile.absolutePath)
+        systemProperty(
+                "voxelcore.modsDir",
+                layout.buildDirectory.dir("module-probe-mods").get().asFile.absolutePath)
     }
 }
 
