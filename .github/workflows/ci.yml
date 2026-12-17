@@ -167,8 +167,8 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon serverLiveCheck \
             -Dvoxelcore.live.abRuns=4 \
-            -Dvoxelcore.live.movesTarget=60 \
-            -Dvoxelcore.live.holdSeconds=180
+            -Dvoxelcore.live.batch=1000 \
+            -Dvoxelcore.live.holdSeconds=240
 
       - name: Upload logs and profiles
         if: always()

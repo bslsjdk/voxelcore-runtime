@@ -109,6 +109,7 @@ public final class ServerLiveCheck {
 
         long holdSeconds = Long.getLong("voxelcore.live.holdSeconds", 60L);
         int readyTarget = Integer.getInteger("voxelcore.live.readyTarget", 0);
+        boolean batchMode = Integer.getInteger("voxelcore.live.batch", 0) > 0;
 
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -133,6 +134,10 @@ public final class ServerLiveCheck {
         command.add("-Dvoxelcore.runner.readyTarget=" + readyTarget);
         command.add("-Dvoxelcore.runner.movesTarget="
                 + Integer.getInteger("voxelcore.live.movesTarget", 0));
+        command.add("-Dvoxelcore.runner.batch="
+                + Integer.getInteger("voxelcore.live.batch", 0));
+        command.add("-Dvoxelcore.runner.batchTimeoutTicks="
+                + Integer.getInteger("voxelcore.live.batchTimeoutTicks", 7200));
         command.add("-Dvoxelcore.runner.holdTicks=" + (holdSeconds * 20 - 100));
         command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
         command.add("-Dvoxelcore.optimize.palette=" + optimizePalette);
@@ -204,8 +209,11 @@ public final class ServerLiveCheck {
                 if (line.contains("[VoxelCore] game entry reached")) {
                     sawEntry = true;
                 }
-                if (line.contains("VOXELCORE_RUNNER_SUMMARY")) {
-                    int at = line.indexOf("VOXELCORE_RUNNER_SUMMARY");
+                if (line.contains("VOXELCORE_RUNNER_SUMMARY")
+                        || line.contains("VOXELCORE_BATCH_SUMMARY")) {
+                    boolean batch = line.contains("VOXELCORE_BATCH_SUMMARY");
+                    int at = line.indexOf(batch
+                            ? "VOXELCORE_BATCH_SUMMARY" : "VOXELCORE_RUNNER_SUMMARY");
                     summary = line.substring(at);
                     sawSummary = true;
                     // Fixed workload finished: stop right away, no need to
@@ -217,8 +225,16 @@ public final class ServerLiveCheck {
                 }
                 if (line.contains("Done (") && !sawDone) {
                     sawDone = true;
-                    stopAt = System.nanoTime()
-                            + Duration.ofSeconds(holdSeconds).toNanos();
+                    // In batch mode the runner decides when the fixed
+                    // workload is finished and prints its summary; a wall
+                    // clock stop here would truncate the measurement.
+                    if (batchMode) {
+                        stopAt = System.nanoTime()
+                                + Duration.ofSeconds(600).toNanos();
+                    } else {
+                        stopAt = System.nanoTime()
+                                + Duration.ofSeconds(holdSeconds).toNanos();
+                    }
                 }
                 if (sawDone && stopAt != 0L && System.nanoTime() >= stopAt) {
                     stopAt = 0L;

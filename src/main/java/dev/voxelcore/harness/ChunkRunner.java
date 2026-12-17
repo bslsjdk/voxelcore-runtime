@@ -44,6 +44,13 @@ public final class ChunkRunner {
     private static int holdTicks = 0;
     private static int readyTarget = 0;
     private static int movesTarget = 0;
+    private static int batchSize = 0;
+    private static int batchTimeoutTicks = 1200;
+    private static boolean batchStarted;
+    private static long batchStartNanos;
+    private static long batchDone;
+    private static final List<long[]> batchPending = new ArrayList<>();
+    private static final List<Long> batchLatencyNanos = new ArrayList<>();
 
     private static Object ticketType;
     private static Method addTicket;
@@ -111,6 +118,13 @@ public final class ChunkRunner {
                 startedNanos = System.nanoTime();
             }
             ticks++;
+            if (batchSize > 0) {
+                runBatch();
+                if (ticks % telemetryIntervalTicks == 0) {
+                    report(server);
+                }
+                return;
+            }
             if (ticks % moveIntervalTicks == 0) {
                 advance();
             }
@@ -199,6 +213,8 @@ public final class ChunkRunner {
         holdTicks = intProperty("voxelcore.runner.holdTicks", 0);
         readyTarget = intProperty("voxelcore.runner.readyTarget", 0);
         movesTarget = intProperty("voxelcore.runner.movesTarget", 0);
+        batchSize = intProperty("voxelcore.runner.batch", 0);
+        batchTimeoutTicks = intProperty("voxelcore.runner.batchTimeoutTicks", 1200);
     }
 
     private static void openLog() {
@@ -306,6 +322,65 @@ public final class ChunkRunner {
                 readySamples++;
                 it.remove();
             }
+        }
+    }
+
+    /**
+     * Batch mode: request a large block of never-generated chunks at once and
+     * measure how long until every one of them is FULL.
+     *
+     * <p>Spiral mode advances on a fixed tick schedule, so the demand on the
+     * chunk pipeline is capped by the schedule rather than by machine speed:
+     * both an optimised and an unoptimised build finish the same number of
+     * moves in the same wall time. Batch mode instead queues {@code batchSize}
+     * chunks (radius 0 tickets) in one go and lets the server work flat out,
+     * so the total time and the per-chunk completion latency show the real
+     * effect of a change.</p>
+     */
+    private static void runBatch() throws Exception {
+        if (!batchStarted) {
+            batchStarted = true;
+            batchStartNanos = System.nanoTime();
+            // Offset far from spawn so none of the batch is already loaded by
+            // the spawn tickets; every chunk in the batch is real new terrain.
+            for (int i = 0; i < batchSize; i++) {
+                int cx = 256 + i % 32;
+                int cz = 256 + i / 32;
+                addTicket.invoke(cache, ticketType,
+                        chunkPosCtor.newInstance(cx, cz), 0);
+                batchPending.add(new long[]{cx, cz});
+            }
+            System.out.println(PREFIX + "batch queued=" + batchSize
+                    + " origin=256,256 shape=32-wide strip radius=0");
+        }
+        java.util.Iterator<long[]> it = batchPending.iterator();
+        while (it.hasNext()) {
+            long[] pos = it.next();
+            if (getChunkNow.invoke(cache, (int) pos[0], (int) pos[1]) != null) {
+                batchLatencyNanos.add(System.nanoTime() - batchStartNanos);
+                batchDone++;
+                it.remove();
+            }
+        }
+        if (batchPending.isEmpty() || ticks >= batchTimeoutTicks) {
+            double wall = (System.nanoTime() - batchStartNanos) / 1e9;
+            List<Long> lat = new ArrayList<>(batchLatencyNanos);
+            java.util.Collections.sort(lat);
+            double latP50 = lat.isEmpty() ? 0 : percentile(lat, 50) / 1e6;
+            double latP95 = lat.isEmpty() ? 0 : percentile(lat, 95) / 1e6;
+            String line = String.format(Locale.ROOT,
+                    PREFIX + "VOXELCORE_BATCH_SUMMARY queued=%d done=%d "
+                            + "timedOut=%s wallSeconds=%.2f chunksPerSec=%.1f "
+                            + "latencyP50ms=%.1f latencyP95ms=%.1f ticks=%d",
+                    batchSize, batchDone, batchPending.isEmpty() ? "false" : "true",
+                    wall, wall == 0 ? 0 : batchDone / wall,
+                    latP50, latP95, ticks);
+            System.out.println(line);
+            if (log != null) {
+                log.println(line);
+                log.flush();
+            }
+            finished = true;
         }
     }
 
