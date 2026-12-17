@@ -64,7 +64,8 @@ public final class McShapeCheck {
         }
 
         ClassHierarchyResolver resolver = jarHierarchyResolver(jar);
-        var errors = ClassFile.of().verify(transformed, resolver);
+        var errors = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver))
+                .verify(transformed);
         if (!errors.isEmpty()) {
             throw new IllegalStateException("transformed Main failed verification: " + errors);
         }
