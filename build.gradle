@@ -81,18 +81,45 @@ tasks.register("agentSmokeTest", JavaExec) {
 }
 
 // Verifies the vanilla entry rule against a real Minecraft client jar.
-// Skipped unless -PminecraftClientJar=<path> is supplied.
+// Uses -PminecraftClientJar=<path> when given; otherwise downloads the pinned
+// 26.3 client jar from Mojang's public metadata into the build directory.
+import groovy.json.JsonSlurper
+
+def minecraftClientJarProvider = providers.gradleProperty("minecraftClientJar")
+
 tasks.register("mcShapeCheck", JavaExec) {
     dependsOn tasks.named("mcProbeClasses")
     classpath = sourceSets.mcProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.McShapeCheck"
-    def clientJar = providers.gradleProperty("minecraftClientJar")
+
+    def jarFile = layout.buildDirectory.file("mc-cache/26.3.jar")
+    outputs.upToDateWhen { false }
     doFirst {
-        if (!clientJar.present) {
-            throw new GradleException(
-                    "mcShapeCheck requires -PminecraftClientJar=/path/to/26.3.jar")
+        File target
+        if (minecraftClientJarProvider.present) {
+            target = new File(minecraftClientJarProvider.get())
+            if (!target.isFile()) {
+                throw new GradleException("Minecraft client jar not found: " + target)
+            }
+        } else {
+            target = jarFile.get().asFile
+            if (!target.isFile() || target.length() < 40_000_000L) {
+                target.parentFile.mkdirs()
+                def manifest = new JsonSlurper().parse(new URL(
+                        "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))
+                def entry = manifest.versions.find { it.id == "26.3" }
+                if (entry == null) {
+                    throw new GradleException("Minecraft 26.3 is not listed in the official manifest")
+                }
+                def meta = new JsonSlurper().parse(new URL(entry.url))
+                def url = meta.downloads.client.url
+                logger.lifecycle("Downloading Minecraft 26.3 client jar from " + url)
+                new URL(url).withInputStream { input ->
+                    target.withOutputStream { output -> output << input }
+                }
+            }
         }
-        args(clientJar.get())
+        args(target.absolutePath)
     }
 }
 
@@ -102,5 +129,7 @@ tasks.named("test") {
 }
 
 tasks.named("check") {
-    dependsOn tasks.named("coreChecks"), tasks.named("agentSmokeTest")
+    dependsOn tasks.named("coreChecks"),
+            tasks.named("agentSmokeTest"),
+            tasks.named("mcShapeCheck")
 }
