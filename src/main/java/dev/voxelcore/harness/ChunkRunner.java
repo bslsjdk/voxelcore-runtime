@@ -65,6 +65,8 @@ public final class ChunkRunner {
     private static long preloadedChunks;
     private static long lastLoadedChunks;
     private static long readySamples;
+    private static long loadedDeltaTotal;
+    private static long loadedWindowsNanos;
     private static long ticks;
     private static long moves;
     private static int spiralX;
@@ -360,7 +362,11 @@ public final class ChunkRunner {
         } catch (Exception ignored) {
             // Summary stays usable even if the counter is unavailable.
         }
-        double loadedPerSec = wall == 0 ? 0 : (loadedNow - lastLoadedChunks) / wall;
+        // Loaded-chunk count is not monotonic: releasing a ticket unloads its
+        // chunks. Sum only the positive telemetry windows so the throughput
+        // number reflects loads, not the net difference of two snapshots.
+        double loadedPerSec = loadedWindowsNanos == 0 ? 0
+                : loadedDeltaTotal / (loadedWindowsNanos / 1e9);
         String line = String.format(Locale.ROOT,
                 PREFIX + "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
                         + "p50=%.2f p95=%.2f p99=%.2f max=%.2f "
@@ -418,6 +424,10 @@ public final class ChunkRunner {
         lastReadyCount = readyChunks;
         long loadedDelta = chunks - lastLoadedChunks;
         lastLoadedChunks = chunks;
+        if (loadedDelta > 0) {
+            loadedDeltaTotal += loadedDelta;
+            loadedWindowsNanos += telemetryIntervalTicks * 50_000_000L;
+        }
         double readyPerSec = readyDelta / (telemetryIntervalTicks / 20.0);
         double loadedPerSec = loadedDelta / (telemetryIntervalTicks / 20.0);
         String line = String.format(Locale.ROOT,
