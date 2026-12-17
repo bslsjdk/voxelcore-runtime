@@ -11,6 +11,7 @@ package dev.voxelcore.bridge;
  */
 public final class GameEntry {
     private static volatile Runnable hook;
+    private static volatile java.util.function.Consumer<Object> serverTickHook;
 
     private GameEntry() {
     }
@@ -23,6 +24,31 @@ public final class GameEntry {
             throw new IllegalStateException("the VoxelCore entry hook was registered twice");
         }
         hook = newHook;
+    }
+
+    /**
+     * Registers the hook that runs at the head of every server tick.
+     *
+     * <p>The tick hook receives the live {@code MinecraftServer} instance so
+     * server-side harnesses can reach the running world without a client.</p>
+     */
+    public static void setServerTickHook(
+            java.util.function.Consumer<Object> newHook) {
+        if (newHook == null) {
+            throw new IllegalArgumentException("server tick hook must not be null");
+        }
+        if (serverTickHook != null) {
+            throw new IllegalStateException(
+                    "the VoxelCore server tick hook was registered twice");
+        }
+        serverTickHook = newHook;
+    }
+
+    public static void onServerTick(Object server) {
+        java.util.function.Consumer<Object> current = serverTickHook;
+        if (current != null) {
+            current.accept(server);
+        }
     }
 
     public static void onGameMainEnter() {

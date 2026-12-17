@@ -2,8 +2,10 @@ package dev.voxelcore.bootstrap;
 
 import dev.voxelcore.bridge.GameEntry;
 import dev.voxelcore.diagnostics.JfrRecorder;
+import dev.voxelcore.harness.ChunkRunner;
 import dev.voxelcore.runtime.module.ModuleRuntime;
 import dev.voxelcore.transform.FabricKnotIntegrationRule;
+import dev.voxelcore.transform.ServerTickHookRule;
 import dev.voxelcore.transform.TransformRegistry;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
@@ -56,8 +58,10 @@ public final class VoxelCoreAgent {
         try {
             appendBridgeToBootstrap(suppliedInstrumentation);
             GameEntry.setHook(VoxelCoreAgent::onGameMainEnter);
+            GameEntry.setServerTickHook(ChunkRunner::onServerTick);
             TRANSFORMS.register(new VanillaMainIntegrationRule());
             TRANSFORMS.register(new VanillaServerMainIntegrationRule());
+            TRANSFORMS.register(new ServerTickHookRule());
             TRANSFORMS.register(new FabricKnotIntegrationRule());
             suppliedInstrumentation.addTransformer(
                     new VoxelCoreTransformer(TRANSFORMS),

@@ -1,0 +1,267 @@
+package dev.voxelcore.harness;
+
+import java.io.PrintWriter;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
+import java.util.Locale;
+import java.util.Properties;
+
+/**
+ * Server-side streaming load generator for VoxelCore benchmarks.
+ *
+ * <p>Because the agent runs inside the server JVM, a benchmark can push the
+ * world forward without a headless Minecraft client. This harness drives the
+ * vanilla chunk ticket API from the server thread: it walks a square spiral in
+ * chunk coordinates and slides a window of forced tickets along it, which is
+ * the same chunk generation and loading pressure a player running across new
+ * terrain creates.</p>
+ *
+ * <p>Everything is reached through reflection over public vanilla API, so the
+ * harness never links against game classes at compile time and stays valid
+ * across 26.3 patch builds.</p>
+ */
+public final class ChunkRunner {
+    private static final String PREFIX = "[VoxelCore][runner] ";
+
+    private static boolean enabled;
+    private static boolean started;
+    private static boolean broken;
+
+    private static int radius = 8;
+    private static int step = 8;
+    private static int keep = 12;
+    private static int moveIntervalTicks = 20;
+    private static int telemetryIntervalTicks = 100;
+    private static int holdTicks = 0;
+
+    private static Object ticketType;
+    private static Method addTicket;
+    private static Method removeTicket;
+    private static Method getLoadedChunks;
+    private static Method getPendingTasks;
+    private static Method getTickTimes;
+    private static Constructor<?> chunkPosCtor;
+
+    private static Object cache;
+    private static final ArrayDeque<long[]> active = new ArrayDeque<>();
+    private static long ticks;
+    private static long moves;
+    private static int spiralX;
+    private static int spiralZ;
+    private static int spiralLeg = 1;
+    private static int spiralLegDone;
+    private static int spiralDir;
+    private static PrintWriter log;
+
+    private ChunkRunner() {
+    }
+
+    public static void onServerTick(Object server) {
+        if (broken || server == null) {
+            return;
+        }
+        try {
+            if (!enabled) {
+                enabled = Boolean.parseBoolean(
+                        property("voxelcore.runner.enable", "false"));
+                if (!enabled) {
+                    return;
+                }
+                loadConfig();
+                openLog();
+                System.out.println(PREFIX + "enabled radius=" + radius
+                        + " step=" + step + " keep=" + keep
+                        + " moveIntervalTicks=" + moveIntervalTicks);
+            }
+            if (!started) {
+                started = initialize(server);
+                if (!started) {
+                    return;
+                }
+            }
+            ticks++;
+            if (ticks % moveIntervalTicks == 0) {
+                advance();
+            }
+            if (ticks % telemetryIntervalTicks == 0) {
+                report(server);
+            }
+            if (holdTicks > 0 && ticks >= holdTicks) {
+                System.out.println(PREFIX + "hold complete ticks=" + ticks
+                        + " moves=" + moves + " active=" + active.size());
+                holdTicks = 0;
+                enabled = false;
+            }
+        } catch (Throwable failure) {
+            broken = true;
+            System.out.println(PREFIX + "disabled after failure: " + failure);
+            if (Boolean.getBoolean("voxelcore.debug.runner")) {
+                failure.printStackTrace(System.err);
+            }
+        }
+    }
+
+    private static String property(String key, String fallback) {
+        String value = System.getProperty(key);
+        if (value != null && !value.isBlank()) {
+            return value;
+        }
+        Path file = Path.of("voxelcore", "runner.properties");
+        if (Files.isRegularFile(file)) {
+            try {
+                Properties properties = new Properties();
+                try (var in = Files.newInputStream(file)) {
+                    properties.load(in);
+                }
+                String fromFile = properties.getProperty(
+                        key.substring("voxelcore.runner.".length()));
+                if (fromFile != null && !fromFile.isBlank()) {
+                    return fromFile;
+                }
+            } catch (Exception ignored) {
+                // A malformed config falls back to defaults.
+            }
+        }
+        return fallback;
+    }
+
+    private static int intProperty(String key, int fallback) {
+        try {
+            return Integer.parseInt(property(key, Integer.toString(fallback)).trim());
+        } catch (NumberFormatException failure) {
+            return fallback;
+        }
+    }
+
+    private static void loadConfig() {
+        radius = intProperty("voxelcore.runner.radius", 8);
+        step = Math.max(1, intProperty("voxelcore.runner.step", 8));
+        keep = Math.max(1, intProperty("voxelcore.runner.keep", 12));
+        moveIntervalTicks = Math.max(1,
+                intProperty("voxelcore.runner.moveIntervalTicks", 20));
+        telemetryIntervalTicks = Math.max(1,
+                intProperty("voxelcore.runner.telemetryIntervalTicks", 100));
+        holdTicks = intProperty("voxelcore.runner.holdTicks", 0);
+    }
+
+    private static void openLog() {
+        String target = System.getProperty("voxelcore.runner.log");
+        if (target == null || target.isBlank()) {
+            return;
+        }
+        try {
+            Path file = Path.of(target).toAbsolutePath();
+            if (file.getParent() != null) {
+                Files.createDirectories(file.getParent());
+            }
+            log = new PrintWriter(Files.newBufferedWriter(file,
+                    StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING), true);
+        } catch (Exception failure) {
+            System.out.println(PREFIX + "telemetry log unavailable: " + failure);
+        }
+    }
+
+    private static boolean initialize(Object server) throws Exception {
+        ClassLoader loader = server.getClass().getClassLoader();
+        Class<?> ticketTypeClass = Class.forName(
+                "net.minecraft.server.level.TicketType", false, loader);
+        Field forced = ticketTypeClass.getField("FORCED");
+        ticketType = forced.get(null);
+        Class<?> chunkPosClass = Class.forName(
+                "net.minecraft.world.level.ChunkPos", false, loader);
+        chunkPosCtor = chunkPosClass.getConstructor(int.class, int.class);
+
+        Object level = server.getClass().getMethod("overworld").invoke(server);
+        if (level == null) {
+            return false;
+        }
+        cache = level.getClass().getMethod("getChunkSource").invoke(level);
+        if (cache == null) {
+            return false;
+        }
+        Class<?> cacheClass = cache.getClass();
+        addTicket = cacheClass.getMethod("addTicketWithRadius",
+                ticketTypeClass, chunkPosClass, int.class);
+        removeTicket = cacheClass.getMethod("removeTicketWithRadius",
+                ticketTypeClass, chunkPosClass, int.class);
+        getLoadedChunks = cacheClass.getMethod("getLoadedChunksCount");
+        getPendingTasks = cacheClass.getMethod("getPendingTasksCount");
+        getTickTimes = server.getClass().getMethod("getTickTimesNanos");
+        System.out.println(PREFIX + "attached cache=" + cacheClass.getSimpleName());
+        return true;
+    }
+
+    private static void advance() throws Exception {
+        long[] chunk = nextSpiral();
+        addTicket.invoke(cache, ticketType,
+                chunkPosCtor.newInstance((int) chunk[0], (int) chunk[1]), radius);
+        active.addLast(chunk);
+        moves++;
+        while (active.size() > keep) {
+            long[] old = active.removeFirst();
+            removeTicket.invoke(cache, ticketType,
+                    chunkPosCtor.newInstance((int) old[0], (int) old[1]), radius);
+        }
+    }
+
+    /** Square spiral in chunk space: new terrain every step, no repeats. */
+    private static long[] nextSpiral() {
+        long cx = spiralX;
+        long cz = spiralZ;
+        switch (spiralDir) {
+            case 0 -> spiralX += step;
+            case 1 -> spiralZ += step;
+            case 2 -> spiralX -= step;
+            default -> spiralZ -= step;
+        }
+        spiralLegDone++;
+        if (spiralLegDone >= spiralLeg) {
+            spiralLegDone = 0;
+            spiralDir = (spiralDir + 1) & 3;
+            if (spiralDir == 0 || spiralDir == 2) {
+                spiralLeg++;
+            }
+        }
+        return new long[]{cx, cz};
+    }
+
+    private static void report(Object server) throws Exception {
+        long[] times = (long[]) getTickTimes.invoke(server);
+        long max = 0;
+        long sum = 0;
+        int count = 0;
+        for (long t : times) {
+            if (t <= 0) {
+                continue;
+            }
+            sum += t;
+            count++;
+            if (t > max) {
+                max = t;
+            }
+        }
+        double avgMs = count == 0 ? 0 : (sum / (double) count) / 1e6;
+        double maxMs = max / 1e6;
+        int chunks = (Integer) getLoadedChunks.invoke(cache);
+        int pending = (Integer) getPendingTasks.invoke(cache);
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+        long maxMb = rt.maxMemory() / (1024 * 1024);
+        String line = String.format(Locale.ROOT,
+                "ticks=%d moves=%d chunks=%d pending=%d avgTickMs=%.2f "
+                        + "maxTickMs=%.2f usedMb=%d maxMb=%d",
+                ticks, moves, chunks, pending, avgMs, maxMs, usedMb, maxMb);
+        System.out.println(PREFIX + line);
+        if (log != null) {
+            log.println(line);
+            log.flush();
+        }
+    }
+}

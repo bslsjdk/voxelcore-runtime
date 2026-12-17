@@ -33,7 +33,7 @@ public final class ServerLiveCheck {
      * server that is stopped the moment it reports Done yields almost no
      * execution samples.
      */
-    private static final long HOLD_SECONDS = Long.getLong("voxelcore.live.holdSeconds", 15L);
+    private static final long HOLD_SECONDS = Long.getLong("voxelcore.live.holdSeconds", 60L);
 
     private ServerLiveCheck() {
     }
@@ -76,9 +76,19 @@ public final class ServerLiveCheck {
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-Xmx1G");
+        command.add("-XX:+UseG1GC");
         command.add("-javaagent:" + agentJar);
         command.add("-Dvoxelcore.jfr=" + profile);
         command.add("-Dvoxelcore.debug.transform=true");
+        // Server-side streaming benchmark: the chunk runner keeps a window of
+        // forced tickets sliding over fresh terrain while the profile runs.
+        command.add("-Dvoxelcore.runner.enable=true");
+        command.add("-Dvoxelcore.runner.radius=6");
+        command.add("-Dvoxelcore.runner.step=8");
+        command.add("-Dvoxelcore.runner.keep=8");
+        command.add("-Dvoxelcore.runner.moveIntervalTicks=10");
+        command.add("-Dvoxelcore.runner.telemetryIntervalTicks=100");
+        command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
         command.add("-jar");
         command.add(serverJar.toString());
         command.add("nogui");
