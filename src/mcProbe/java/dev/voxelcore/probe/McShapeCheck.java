@@ -123,13 +123,53 @@ public final class McShapeCheck {
             }
         }
         // Re-parsing catches a malformed constant pool or method body before
-        // the game ever loads the class.
+        // the game ever loads the class. The same pass also rejects stack map
+        // entries that are JVM descriptors ("Ljava/lang/Object;") instead of
+        // internal names ("java/lang/Object"); the JVM only reports that as a
+        // ClassFormatError at class load time, which is far too late.
+        int[] frames = new int[1];
         new ClassReader(transformed).accept(
                 new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(
+                            int access, String name, String descriptor,
+                            String signature, String[] exceptions) {
+                        return new org.objectweb.asm.MethodVisitor(
+                                org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visitFrame(int type, int numLocal,
+                                    Object[] local, int numStack,
+                                    Object[] stack) {
+                                frames[0]++;
+                                checkFrameTypes(local, numLocal, name);
+                                checkFrameTypes(stack, numStack, name);
+                            }
+                        };
+                    }
                 }, 0);
+        if (frames[0] == 0) {
+            throw new IllegalStateException(
+                    "transformed palette has no stack map frames; the JVM would reject it");
+        }
         System.out.println("VOXELCORE_MC_SHAPE_PALETTE_OK rule="
                 + new HashMapPaletteFastIdRule().id()
                 + " bytes=" + original.length + " -> " + transformed.length);
+    }
+
+    private static void checkFrameTypes(Object[] entries, int count, String method) {
+        if (entries == null) {
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            Object entry = entries[i];
+            if (entry instanceof String name
+                    && (name.indexOf(';') >= 0 || name.indexOf('.') >= 0
+                            || name.startsWith("["))) {
+                throw new IllegalStateException(
+                        "stack map entry in " + method + " is not an internal "
+                                + "class name: " + name);
+            }
+        }
     }
 
     private static void checkEntry(
