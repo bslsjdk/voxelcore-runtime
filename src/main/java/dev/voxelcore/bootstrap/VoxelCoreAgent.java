@@ -4,6 +4,7 @@ import dev.voxelcore.runtime.module.ModuleRuntime;
 import dev.voxelcore.transform.FabricKnotIntegrationRule;
 import dev.voxelcore.transform.TransformRegistry;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
+import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 import dev.voxelcore.transform.VoxelCoreTransformer;
 
 import java.lang.instrument.Instrumentation;
@@ -49,6 +50,7 @@ public final class VoxelCoreAgent {
 
         try {
             TRANSFORMS.register(new VanillaMainIntegrationRule());
+            TRANSFORMS.register(new VanillaServerMainIntegrationRule());
             TRANSFORMS.register(new FabricKnotIntegrationRule());
             suppliedInstrumentation.addTransformer(
                     new VoxelCoreTransformer(TRANSFORMS),
@@ -57,7 +59,7 @@ public final class VoxelCoreAgent {
             instrumentation = suppliedInstrumentation;
             active = true;
             System.err.println(
-                    "[VoxelCore] startup injection active; vanilla entry armed; Fabric bridge armed; retransformation=false");
+                    "[VoxelCore] startup injection active; client+server entry armed; Fabric bridge armed; retransformation=false");
         } catch (RuntimeException | Error failure) {
             STARTED.set(false);
             throw failure;
@@ -65,13 +67,15 @@ public final class VoxelCoreAgent {
     }
 
     /**
-     * Called from the transformed head of Minecraft's
-     * {@code net.minecraft.client.main.Main#main(String[])}.
+     * Called from the transformed head of Minecraft's client or dedicated
+     * server main method.
      *
      * <p>At this point no Minecraft class has been initialized, so every rule
-     * registered here still sees the class bytes of every game class.</p>
+     * registered here still sees the class bytes of every game class. The
+     * client and server entry points are mutually exclusive in one JVM, and
+     * module initialization is guarded to happen exactly once.</p>
      */
-    public static void onVanillaMainEnter() {
+    public static void onGameMainEnter() {
         if (FABRIC_READY.get()) {
             return;
         }
@@ -79,7 +83,7 @@ public final class VoxelCoreAgent {
             ClassLoader loader = ClassLoader.getSystemClassLoader();
             initializeModules(loader);
             gameClassLoader = loader;
-            System.err.println("[VoxelCore] vanilla entry reached; game loader="
+            System.err.println("[VoxelCore] game entry reached; game loader="
                     + loader + "; modules=" + loadedModuleCount());
         }
     }

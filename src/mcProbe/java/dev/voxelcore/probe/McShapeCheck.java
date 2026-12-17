@@ -1,11 +1,15 @@
 package dev.voxelcore.probe;
 
+import dev.voxelcore.api.transform.ClassTransformRule;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
+import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -15,74 +19,116 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * Applies the vanilla entry rule to the real Minecraft 26.3 client jar and
- * checks the result structurally.
+ * Applies the entry point rules to the real Minecraft 26.3 client and server
+ * jars and checks the results structurally.
  *
  * <p>The check confirms three things on the actual game build: the rule's
- * method shape still matches {@code Main#main}, the transformed class is a
- * well-formed class file, and the transformed constant pool now references
- * {@code VoxelCoreAgent.onVanillaMainEnter()V}. Full JVM verification needs
- * every referenced library type, which is not available outside a game
+ * method shape still matches the game's {@code main}, the transformed class is
+ * larger (a call was inserted), and the transformed constant pool now
+ * references {@code VoxelCoreAgent.onGameMainEnter()V}. Full JVM verification
+ * needs every referenced library type, which is not available outside a game
  * launch.</p>
  *
  * <p>Usage: {@code McShapeCheck [path/to/26.3.jar]}. Without an argument the
- * jar is resolved from the official Mojang version manifest and cached under
- * {@code build/mc-cache}.</p>
+ * client and server jars are resolved from the official Mojang version
+ * manifest and cached under {@code build/mc-cache}.</p>
  */
 public final class McShapeCheck {
-    private static final String ENTRY = "net/minecraft/client/main/Main.class";
     private static final String VERSION = "26.3";
     private static final String MANIFEST =
             "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
     private static final Pattern CLIENT_URL = Pattern.compile(
             "\"client\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\"\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
+    private static final Pattern SERVER_URL = Pattern.compile(
+            "\"server\"\\s*:\\s*\\{\\s*\"sha1\"\\s*:\\s*\"[0-9a-f]+\"\\s*,\\s*\"size\\s*:\\s*\\d+\\s*,\\s*\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
 
     private McShapeCheck() {
     }
 
     public static void main(String[] args) throws Exception {
-        Path jar = args.length > 0
-                ? Path.of(args[0]).toAbsolutePath()
-                : downloadClientJar(Path.of("build/mc-cache", VERSION + ".jar").toAbsolutePath());
-
-        if (!Files.isRegularFile(jar)) {
-            throw new IllegalArgumentException("client jar not found: " + jar);
+        if (args.length >= 2) {
+            checkClientJar(Path.of(args[0]).toAbsolutePath());
+            checkServerJar(Path.of(args[1]).toAbsolutePath());
+        } else {
+            Path cache = Path.of("build/mc-cache").toAbsolutePath();
+            checkClientJar(downloadClientJar(cache.resolve(VERSION + "-client.jar")));
+            checkServerJar(downloadServerJar(cache.resolve(VERSION + "-server.jar")));
         }
+        System.out.println("VOXELCORE_MC_SHAPE_OK version=" + VERSION);
+    }
 
-        byte[] original;
-        try (ZipFile zip = new ZipFile(jar.toFile())) {
-            ZipEntry entry = zip.getEntry(ENTRY);
-            if (entry == null) {
-                throw new IllegalStateException("client jar has no " + ENTRY);
-            }
-            original = zip.getInputStream(entry).readAllBytes();
+    private static void checkClientJar(Path jar) throws Exception {
+        checkEntry(jar, "net/minecraft/client/main/Main.class",
+                new VanillaMainIntegrationRule(), false);
+    }
+
+    private static void checkServerJar(Path jar) throws Exception {
+        checkEntry(jar, "META-INF/versions/" + VERSION + "/server-" + VERSION
+                        + ".jar!net/minecraft/server/Main.class",
+                new VanillaServerMainIntegrationRule(), true);
+    }
+
+    private static void checkEntry(
+            Path jar, String entryPath, ClassTransformRule rule, boolean bundled)
+            throws Exception {
+        byte[] original = readEntry(jar, entryPath, bundled);
+        if (original == null) {
+            throw new IllegalStateException("jar has no " + entryPath);
         }
 
         if (hasCallbackReference(original)) {
             throw new IllegalStateException(
-                    "unmodified Main already references the VoxelCore callback");
+                    "unmodified entry already references the VoxelCore callback: " + entryPath);
         }
 
-        byte[] transformed = new VanillaMainIntegrationRule().transform(original);
+        byte[] transformed = rule.transform(original);
         if (transformed == null || transformed.length <= original.length) {
             throw new IllegalStateException(
-                    "vanilla entry hook did not add the startup call; sizes "
-                            + original.length + " -> "
+                    "entry hook did not add the startup call for " + rule.id()
+                            + "; sizes " + original.length + " -> "
                             + (transformed == null ? -1 : transformed.length));
         }
-
         if (!hasCallbackReference(transformed)) {
             throw new IllegalStateException(
-                    "transformed Main has no reference to VoxelCoreAgent.onVanillaMainEnter()V");
+                    "transformed entry has no reference to "
+                            + "VoxelCoreAgent.onGameMainEnter()V: " + rule.id());
         }
 
-        System.out.println("VOXELCORE_MC_SHAPE_OK bytes=" + original.length
-                + " -> " + transformed.length + " jar=" + jar.getFileName());
+        System.out.println("VOXELCORE_MC_SHAPE_ENTRY_OK rule=" + rule.id()
+                + " bytes=" + original.length + " -> " + transformed.length
+                + " jar=" + jar.getFileName());
+    }
+
+    private static byte[] readEntry(Path jar, String entryPath, boolean bundled)
+            throws Exception {
+        try (ZipFile outer = new ZipFile(jar.toFile())) {
+            if (!bundled) {
+                ZipEntry entry = outer.getEntry(entryPath);
+                return entry == null ? null : outer.getInputStream(entry).readAllBytes();
+            }
+            int separator = entryPath.indexOf('!');
+            String innerJarPath = entryPath.substring(0, separator);
+            String innerEntry = entryPath.substring(separator + 1);
+            ZipEntry innerJar = outer.getEntry(innerJarPath);
+            if (innerJar == null) {
+                return null;
+            }
+            Path temp = Files.createTempFile("voxelcore-server", ".jar");
+            try {
+                Files.write(temp, outer.getInputStream(innerJar).readAllBytes());
+                try (ZipFile inner = new ZipFile(temp.toFile())) {
+                    ZipEntry entry = inner.getEntry(innerEntry);
+                    return entry == null ? null : inner.getInputStream(entry).readAllBytes();
+                }
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
     }
 
     /**
      * Checks the class file constant pool for a Methodref to
-     * {@code dev/voxelcore/bootstrap/VoxelCoreAgent.onVanillaMainEnter()V}.
+     * {@code dev/voxelcore/bootstrap/VoxelCoreAgent.onGameMainEnter()V}.
      */
     private static boolean hasCallbackReference(byte[] classBytes) {
         int offset = 8;
@@ -105,7 +151,7 @@ public final class McShapeCheck {
                     int length = u2(classBytes, offset);
                     offset += 2;
                     utf8[index] = new String(classBytes, offset, length,
-                            java.nio.charset.StandardCharsets.UTF_8);
+                            StandardCharsets.UTF_8);
                     offset += length;
                 }
                 case 7 -> {
@@ -145,7 +191,7 @@ public final class McShapeCheck {
             String name = utf8[nameAndTypeName[nat]];
             String descriptor = utf8[nameAndTypeType[nat]];
             if ("dev/voxelcore/bootstrap/VoxelCoreAgent".equals(owner)
-                    && "onVanillaMainEnter".equals(name)
+                    && "onGameMainEnter".equals(name)
                     && "()V".equals(descriptor)) {
                 return true;
             }
@@ -161,6 +207,18 @@ public final class McShapeCheck {
         if (Files.isRegularFile(target) && Files.size(target) > 40_000_000L) {
             return target;
         }
+        return download(target, CLIENT_URL, "client");
+    }
+
+    private static Path downloadServerJar(Path target) throws Exception {
+        if (Files.isRegularFile(target) && Files.size(target) > 40_000_000L) {
+            return target;
+        }
+        return download(target, SERVER_URL, "server");
+    }
+
+    private static Path download(Path target, Pattern urlPattern, String kind)
+            throws Exception {
         Files.createDirectories(target.getParent());
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -182,12 +240,14 @@ public final class McShapeCheck {
         }
 
         String metadata = get(client, urlMatch.group(1));
-        Matcher clientUrl = CLIENT_URL.matcher(metadata);
-        if (!clientUrl.find()) {
-            throw new IllegalStateException("version metadata has no client download url");
+        Matcher jarUrl = urlPattern.matcher(metadata);
+        if (!jarUrl.find()) {
+            throw new IllegalStateException(
+                    "version metadata has no " + kind + " download url");
         }
-        String url = clientUrl.group(1);
-        System.out.println("Downloading Minecraft " + VERSION + " client jar from " + url);
+        String url = jarUrl.group(1);
+        System.out.println("Downloading Minecraft " + VERSION + " " + kind
+                + " jar from " + url);
 
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(5))
@@ -197,7 +257,7 @@ public final class McShapeCheck {
                 request, HttpResponse.BodyHandlers.ofFile(target));
         if (response.statusCode() != 200) {
             Files.deleteIfExists(target);
-            throw new IllegalStateException("client jar download failed: HTTP "
+            throw new IllegalStateException(kind + " jar download failed: HTTP "
                     + response.statusCode());
         }
         return target;

@@ -34,6 +34,7 @@ public final class AgentProbeApplication {
                 "expected transformed method result, got: " + actual);
 
         verifyVanillaMainHandoff();
+        verifyServerMainHandoffIsIdempotent();
         verifyFabricKnotHandoff();
         verifyModuleDiscoveryAndTransformation();
 
@@ -54,6 +55,20 @@ public final class AgentProbeApplication {
                 "the probe module JAR must be discovered from the vanilla entry point");
         require(VoxelCoreAgent.gameClassLoader() == ClassLoader.getSystemClassLoader(),
                 "vanilla entry must retain the system class loader");
+    }
+
+    private static void verifyServerMainHandoffIsIdempotent() throws Exception {
+        Class<?> serverMain = Class.forName(
+                "net.minecraft.server.Main",
+                true,
+                ClassLoader.getSystemClassLoader());
+        serverMain.getMethod("main", String[].class)
+                .invoke(null, (Object) new String[0]);
+
+        require(VoxelCoreAgent.isVanillaRuntimeReady(),
+                "the server entry hook must share the vanilla runtime flag");
+        require(VoxelCoreAgent.loadedModuleCount() == 1,
+                "module initialization must happen exactly once per JVM");
     }
 
     private static void verifyFabricKnotHandoff() throws Exception {
