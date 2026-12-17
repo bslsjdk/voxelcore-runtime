@@ -26,7 +26,6 @@ sourceSets {
 
     moduleProbe {
         java.srcDir "src/moduleProbe/java"
-        resources.srcDir "src/moduleProbe/resources"
         compileClasspath += sourceSets.main.output
         runtimeClasspath += output + compileClasspath
     }
