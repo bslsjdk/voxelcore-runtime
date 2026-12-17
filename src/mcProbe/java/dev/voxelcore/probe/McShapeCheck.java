@@ -95,7 +95,7 @@ public final class McShapeCheck {
                 throw new IllegalStateException(
                         "cannot read class file for " + name, failure);
             }
-        }).cached();
+        }).orElse(ClassHierarchyResolver.defaultResolver()).cached();
     }
 
     private static Path downloadClientJar(Path target) throws Exception {
