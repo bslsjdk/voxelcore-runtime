@@ -55,6 +55,40 @@ public final class ServerLiveCheck {
             throw new IllegalArgumentException("server jar not found: " + serverJar);
         }
 
+        int abRuns = Integer.getInteger("voxelcore.live.abRuns", 1);
+        if (abRuns < 1) {
+            abRuns = 1;
+        }
+        List<String> summaries = new ArrayList<>();
+        for (int run = 0; run < abRuns; run++) {
+            // Alternate the toggle so run-to-run drift (JIT warmup, host noise)
+            // cancels out instead of always favouring one side.
+            boolean palette = run % 2 == 0;
+            Path thisRunDir = abRuns == 1 ? runDir : runDir.resolve("run-" + run);
+            Path thisProfile = abRuns == 1
+                    ? profile
+                    : profile.getParent().resolve(
+                            stripJfr(profile.getFileName().toString()) + "-" + run + ".jfr");
+            String summary = runOnce(agentJar, serverJar, thisRunDir, thisProfile, palette);
+            String line = "VOXELCORE_LIVE_AB run=" + (run + 1)
+                    + " palette=" + palette + " " + summary;
+            System.out.println(line);
+            summaries.add(line);
+        }
+        System.out.println("VOXELCORE_LIVE_AB_DONE runs=" + abRuns);
+    }
+
+    private static String stripJfr(String name) {
+        return name.endsWith(".jfr")
+                ? name.substring(0, name.length() - 4) : name;
+    }
+
+    private static String runOnce(
+            Path agentJar,
+            Path serverJar,
+            Path runDir,
+            Path profile,
+            boolean optimizePalette) throws Exception {
         Files.createDirectories(runDir);
         Files.createDirectories(profile.getParent());
         Files.deleteIfExists(profile);
@@ -73,6 +107,9 @@ public final class ServerLiveCheck {
                 "difficulty=normal",
                 ""));
 
+        long holdSeconds = Long.getLong("voxelcore.live.holdSeconds", 60L);
+        int readyTarget = Integer.getInteger("voxelcore.live.readyTarget", 0);
+
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-Xmx1G");
@@ -83,8 +120,7 @@ public final class ServerLiveCheck {
         // Server-side streaming benchmark: the chunk runner keeps a window of
         // forced tickets sliding over fresh terrain while the profile runs.
         // Speed mode "player" mirrors a creative sprint-flying player: about
-        // 1.09 blocks/tick, one chunk every 15 ticks. The turbo mode (8 chunks
-        // per 10 ticks) is opt-in via -Dvoxelcore.runner.speed=turbo.
+        // 1.09 blocks/tick, one chunk every 15 ticks.
         command.add("-Dvoxelcore.runner.enable=true");
         command.add("-Dvoxelcore.runner.speed=player");
         command.add("-Dvoxelcore.runner.radius=8");
@@ -92,12 +128,12 @@ public final class ServerLiveCheck {
         command.add("-Dvoxelcore.runner.keep=12");
         command.add("-Dvoxelcore.runner.moveIntervalTicks=15");
         command.add("-Dvoxelcore.runner.telemetryIntervalTicks=100");
-        command.add("-Dvoxelcore.runner.holdTicks=" + (HOLD_SECONDS * 20 - 100));
+        // With a ready target the run stops after a fixed amount of completed
+        // chunk loads instead of a fixed wall-clock window.
+        command.add("-Dvoxelcore.runner.readyTarget=" + readyTarget);
+        command.add("-Dvoxelcore.runner.holdTicks=" + (holdSeconds * 20 - 100));
         command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
-        String optimizePalette = System.getProperty(
-                "voxelcore.live.optimizePalette", "true");
         command.add("-Dvoxelcore.optimize.palette=" + optimizePalette);
-        System.out.println("VOXELCORE_LIVE_AB optimizePalette=" + optimizePalette);
         command.add("-jar");
         command.add(serverJar.toString());
         command.add("nogui");
@@ -113,9 +149,6 @@ public final class ServerLiveCheck {
         boolean sawDone = false;
         long stopAt = 0L;
 
-        // A dedicated reader thread keeps the main loop free to enforce the
-        // sampling window: readLine() would otherwise block until the server
-        // happens to print something, and the delayed stop would never fire.
         java.util.concurrent.BlockingQueue<String> queue =
                 new java.util.concurrent.LinkedBlockingQueue<>();
         Thread pump = new Thread(() -> {
@@ -135,6 +168,8 @@ public final class ServerLiveCheck {
         pump.setDaemon(true);
         pump.start();
 
+        boolean sawSummary = false;
+        String summary = "";
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(process.getOutputStream(),
                         StandardCharsets.UTF_8))) {
@@ -167,10 +202,21 @@ public final class ServerLiveCheck {
                 if (line.contains("[VoxelCore] game entry reached")) {
                     sawEntry = true;
                 }
+                if (line.contains("VOXELCORE_RUNNER_SUMMARY")) {
+                    int at = line.indexOf("VOXELCORE_RUNNER_SUMMARY");
+                    summary = line.substring(at);
+                    sawSummary = true;
+                    // Fixed workload finished: stop right away, no need to
+                    // burn the rest of the hold window.
+                    stopAt = 0L;
+                    writer.write("stop");
+                    writer.newLine();
+                    writer.flush();
+                }
                 if (line.contains("Done (") && !sawDone) {
                     sawDone = true;
                     stopAt = System.nanoTime()
-                            + Duration.ofSeconds(HOLD_SECONDS).toNanos();
+                            + Duration.ofSeconds(holdSeconds).toNanos();
                 }
                 if (sawDone && stopAt != 0L && System.nanoTime() >= stopAt) {
                     stopAt = 0L;
@@ -193,12 +239,6 @@ public final class ServerLiveCheck {
             Files.write(logFile, lines, StandardCharsets.UTF_8);
         }
 
-        for (String line : lines) {
-            if (line.contains("[VoxelCore]")) {
-                System.out.println(line);
-            }
-        }
-
         if (!sawEntry) {
             for (String line : lines) {
                 System.out.println("  | " + line);
@@ -218,9 +258,15 @@ public final class ServerLiveCheck {
                     "no JFR profile was written to " + profile);
         }
 
+        if (!sawSummary) {
+            throw new IllegalStateException(
+                    "the chunk runner never printed a summary line");
+        }
+
         System.out.println("VOXELCORE_SERVER_LIVE_OK profile=" + profile.getFileName()
                 + " bytes=" + Files.size(profile) + " log=" + logFile.getFileName());
 
         JfrHotspots.main(new String[]{profile.toString()});
+        return summary;
     }
 }
