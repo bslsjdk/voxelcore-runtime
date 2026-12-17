@@ -132,3 +132,36 @@
 - 第二梯队：`LevelChunkSection.isRandomlyTickingFluids`、`ZeroBitStorage.unpack`、`SimpleBitStorage.get`、`getBlockState` → **B1 位解包 + B5 向量化候选**。
 - `GenerationChunkHolder.getPersistedStatus`、`getChunkIfPresentUnchecked` → 区块状态机查表，**B3 调度/缓存**候选。
 - `Heightmap.primeHeightmaps`、`ChunkSkyLightSources.findLowestSourceY` → **B5**。
+
+## 实测记录（2026-12-17）
+
+### 跑图速度口径
+
+`ChunkRunner` 的 `voxelcore.runner.speed` 有两种：
+
+- `player`（默认）：模拟**创造疾跑飞行**。原版创造飞行约 0.545 格/tick，疾跑翻倍到约 1.09 格/tick；
+  runner 用 `step=1`（1 区块=16 格）、`moveIntervalTicks=15`，得到 1.07 格/tick，基本对齐。
+- `turbo`：压力档，`step=8`、`moveIntervalTicks=10`，约 12.8 格/tick（玩家速度的 12 倍），只用来逼最坏情况。
+
+### A/B：HashMapPalette.idFor 最后值缓存
+
+规则 `voxelcore.opt.hashmap-palette-last-id`（`HashMapPaletteFastIdRule`）：把原 `idFor` 改名 `idFor$voxelcore`，
+新 `idFor` 先比对 `voxelcore$lastKey`（引用相等）命中直接返回 `voxelcore$lastId`，否则调用原方法并回写。
+
+| 指标 | 改前（run 50090909575） | 改后（run 50092958556） |
+| --- | --- | --- |
+| p50 tick | 0.36 ms | 0.38 ms |
+| p95 tick | 3.04 ms | 2.14 ms |
+| p99 tick | 4.49 ms | 4.27 ms |
+| max tick | 49.08 ms | 54.28 ms |
+| JFR ExecutionSample 总数 | 738 | 399 |
+| 第一名热点 | HashMapPalette.idFor 9.8% | SimpleBitStorage.unpack 3.8% |
+
+结论：`HashMapPalette.idFor` 从榜首消失（10% → 不在前 15），采样总数从 738 掉到 399，
+说明 Java 层 CPU 时间明显下降；p95 掉 30%。max 还受首次加载/GC 影响，不是这条路径的问题。
+
+### 下一步候选
+
+1. `SimpleBitStorage.unpack` / `ZeroBitStorage.unpack`：位解包，适合向量化（B5）。
+2. `LevelChunkSection.getBlockState` / `isRandomlyTickingFluids`：每次调用都重新查 section 元数据，可缓存。
+3. `IndirectMerger` / `Shapes.createIndexMerger`：方块形状合并，生成期一次性开销。
