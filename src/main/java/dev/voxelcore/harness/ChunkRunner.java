@@ -80,9 +80,11 @@ public final class ChunkRunner {
                 }
                 loadConfig();
                 openLog();
+                double blocksPerTick = step * 16.0 / moveIntervalTicks;
                 System.out.println(PREFIX + "enabled radius=" + radius
                         + " step=" + step + " keep=" + keep
-                        + " moveIntervalTicks=" + moveIntervalTicks);
+                        + " moveIntervalTicks=" + moveIntervalTicks
+                        + String.format(Locale.ROOT, " blocksPerTick=%.2f", blocksPerTick));
             }
             if (!started) {
                 started = initialize(server);
@@ -145,11 +147,19 @@ public final class ChunkRunner {
     }
 
     private static void loadConfig() {
-        radius = intProperty("voxelcore.runner.radius", 8);
-        step = Math.max(1, intProperty("voxelcore.runner.step", 8));
-        keep = Math.max(1, intProperty("voxelcore.runner.keep", 12));
-        moveIntervalTicks = Math.max(1,
-                intProperty("voxelcore.runner.moveIntervalTicks", 20));
+        // Speed modes. "player" mirrors a creative sprint-flying player:
+        // vanilla creative flight is ~0.545 blocks/tick and sprint-flying
+        // doubles it to ~1.09 blocks/tick, i.e. one chunk (16 blocks) every
+        // ~15 ticks. "turbo" is the stress setting that jumps 8 chunks every
+        // 10 ticks, roughly 12.8 blocks/tick - about 12x a sprint-flying
+        // player - and is only used to expose worst-case behaviour.
+        String speed = property("voxelcore.runner.speed", "player");
+        boolean playerSpeed = !"turbo".equalsIgnoreCase(speed);
+        radius = intProperty("voxelcore.runner.radius", playerSpeed ? 4 : 8);
+        step = Math.max(1, intProperty("voxelcore.runner.step", playerSpeed ? 1 : 8));
+        keep = Math.max(1, intProperty("voxelcore.runner.keep", playerSpeed ? 8 : 12));
+        moveIntervalTicks = Math.max(1, intProperty("voxelcore.runner.moveIntervalTicks",
+                playerSpeed ? 15 : 10));
         telemetryIntervalTicks = Math.max(1,
                 intProperty("voxelcore.runner.telemetryIntervalTicks", 100));
         holdTicks = intProperty("voxelcore.runner.holdTicks", 0);
