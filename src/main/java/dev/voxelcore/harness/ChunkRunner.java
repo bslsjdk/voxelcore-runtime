@@ -249,7 +249,7 @@ public final class ChunkRunner {
         double p99 = percentile(sorted, 99) / 1e6;
         double max = sorted.get(sorted.size() - 1) / 1e6;
         String line = String.format(Locale.ROOT,
-                "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
+                PREFIX + "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
                         + "p50=%.2f p95=%.2f p99=%.2f max=%.2f",
                 ticks, moves, sorted.size(), p50, p95, p99, max);
         System.out.println(line);
