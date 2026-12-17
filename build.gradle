@@ -33,7 +33,7 @@ sourceSets {
     agentProbe {
         java.srcDir "src/agentProbe/java"
         compileClasspath += sourceSets.main.output
-        runtimeClasspath += output + compileClasspath
+        runtimeClasspath += output + compileClasspath + configurations.runtimeClasspath
     }
 
     moduleProbe {
@@ -45,7 +45,7 @@ sourceSets {
     mcProbe {
         java.srcDir "src/mcProbe/java"
         compileClasspath += sourceSets.main.output
-        runtimeClasspath += output + compileClasspath
+        runtimeClasspath += output + compileClasspath + configurations.runtimeClasspath
     }
 }
 
