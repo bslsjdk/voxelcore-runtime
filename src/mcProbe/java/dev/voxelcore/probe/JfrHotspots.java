@@ -36,12 +36,26 @@ public final class JfrHotspots {
 
         Map<String, Integer> byTopFrame = new HashMap<>();
         Map<String, Integer> byGameFrame = new HashMap<>();
+        Map<String, Long> allocationByClass = new HashMap<>();
         int samples = 0;
+        long allocationBytes = 0;
 
         try (RecordingFile file = new RecordingFile(profile)) {
             while (file.hasMoreEvents()) {
                 RecordedEvent event = file.readEvent();
-                if (!"jdk.ExecutionSample".equals(event.getEventType().getName())) {
+                String eventName = event.getEventType().getName();
+                if ("jdk.ObjectAllocationSample".equals(eventName)) {
+                    try {
+                        long weight = event.getLong("weight");
+                        String className = event.getClass("objectClass").getName();
+                        allocationByClass.merge(className, weight, Long::sum);
+                        allocationBytes += weight;
+                    } catch (RuntimeException ignored) {
+                        // A truncated or old event must not break the report.
+                    }
+                    continue;
+                }
+                if (!"jdk.ExecutionSample".equals(eventName)) {
                     continue;
                 }
                 samples++;
@@ -68,6 +82,7 @@ public final class JfrHotspots {
                 + " profile=" + profile.getFileName());
         printTop("top frames", byTopFrame, samples, 15);
         printTop("game frames", byGameFrame, samples, 15);
+        printAllocations(allocationByClass, allocationBytes);
     }
 
     private static void printTop(
@@ -80,6 +95,19 @@ public final class JfrHotspots {
             Map.Entry<String, Integer> entry = entries.get(i);
             double share = samples == 0 ? 0 : entry.getValue() * 100.0 / samples;
             System.out.printf("#%02d %5.1f%% (%d) %s%n",
+                    i + 1, share, entry.getValue(), entry.getKey());
+        }
+    }
+
+    private static void printAllocations(Map<String, Long> byClass, long totalBytes) {
+        List<Map.Entry<String, Long>> entries = new ArrayList<>(byClass.entrySet());
+        entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+        System.out.println("--- allocation samples ---");
+        System.out.println("VOXELCORE_JFR_ALLOC totalBytes=" + totalBytes);
+        for (int i = 0; i < Math.min(15, entries.size()); i++) {
+            Map.Entry<String, Long> entry = entries.get(i);
+            double share = totalBytes == 0 ? 0 : entry.getValue() * 100.0 / totalBytes;
+            System.out.printf("#%02d %5.1f%% (%d bytes) %s%n",
                     i + 1, share, entry.getValue(), entry.getKey());
         }
     }

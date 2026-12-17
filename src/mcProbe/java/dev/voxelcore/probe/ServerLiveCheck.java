@@ -87,9 +87,9 @@ public final class ServerLiveCheck {
         // per 10 ticks) is opt-in via -Dvoxelcore.runner.speed=turbo.
         command.add("-Dvoxelcore.runner.enable=true");
         command.add("-Dvoxelcore.runner.speed=player");
-        command.add("-Dvoxelcore.runner.radius=4");
+        command.add("-Dvoxelcore.runner.radius=8");
         command.add("-Dvoxelcore.runner.step=1");
-        command.add("-Dvoxelcore.runner.keep=8");
+        command.add("-Dvoxelcore.runner.keep=12");
         command.add("-Dvoxelcore.runner.moveIntervalTicks=15");
         command.add("-Dvoxelcore.runner.telemetryIntervalTicks=100");
         command.add("-Dvoxelcore.runner.holdTicks=" + (HOLD_SECONDS * 20 - 100));
