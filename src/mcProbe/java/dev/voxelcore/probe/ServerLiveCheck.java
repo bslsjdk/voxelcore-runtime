@@ -122,6 +122,10 @@ public final class ServerLiveCheck {
         }
 
         if (!sawEntry) {
+            int from = Math.max(0, lines.size() - 40);
+            for (String line : lines.subList(from, lines.size())) {
+                System.out.println("  | " + line);
+            }
             throw new IllegalStateException(
                     "the VoxelCore entry hook never ran inside the game process");
         }
