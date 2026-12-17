@@ -243,7 +243,7 @@ public final class JfrHotspots {
             if (javaName != null && !javaName.isBlank()) {
                 return javaName;
             }
-            String name = thread.getName();
+            String name = thread.getOSName();
             return name == null ? "?" : name;
         } catch (RuntimeException ignored) {
             return "?";
