@@ -88,6 +88,7 @@ public final class ServerLiveCheck {
         command.add("-Dvoxelcore.runner.keep=8");
         command.add("-Dvoxelcore.runner.moveIntervalTicks=10");
         command.add("-Dvoxelcore.runner.telemetryIntervalTicks=100");
+        command.add("-Dvoxelcore.runner.holdTicks=" + (HOLD_SECONDS * 20 - 100));
         command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
         command.add("-jar");
         command.add(serverJar.toString());

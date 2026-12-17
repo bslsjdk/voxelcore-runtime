@@ -9,6 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 
@@ -46,6 +48,7 @@ public final class ChunkRunner {
     private static Method getLoadedChunks;
     private static Method getPendingTasks;
     private static Method getTickTimes;
+    private static Method getTickCount;
     private static Constructor<?> chunkPosCtor;
 
     private static Object cache;
@@ -58,6 +61,8 @@ public final class ChunkRunner {
     private static int spiralLegDone;
     private static int spiralDir;
     private static PrintWriter log;
+    private static long lastSeenTick;
+    private static final List<Long> tickNanos = new ArrayList<>();
 
     private ChunkRunner() {
     }
@@ -95,6 +100,7 @@ public final class ChunkRunner {
             if (holdTicks > 0 && ticks >= holdTicks) {
                 System.out.println(PREFIX + "hold complete ticks=" + ticks
                         + " moves=" + moves + " active=" + active.size());
+                printSummary();
                 holdTicks = 0;
                 enabled = false;
             }
@@ -194,6 +200,7 @@ public final class ChunkRunner {
         getLoadedChunks = cacheClass.getMethod("getLoadedChunksCount");
         getPendingTasks = cacheClass.getMethod("getPendingTasksCount");
         getTickTimes = server.getClass().getMethod("getTickTimesNanos");
+        getTickCount = server.getClass().getMethod("getTickCount");
         System.out.println(PREFIX + "attached cache=" + cacheClass.getSimpleName());
         return true;
     }
@@ -232,8 +239,47 @@ public final class ChunkRunner {
         return new long[]{cx, cz};
     }
 
+    private static void printSummary() {
+        if (tickNanos.isEmpty()) {
+            return;
+        }
+        List<Long> sorted = new ArrayList<>(tickNanos);
+        java.util.Collections.sort(sorted);
+        double p50 = percentile(sorted, 50) / 1e6;
+        double p95 = percentile(sorted, 95) / 1e6;
+        double p99 = percentile(sorted, 99) / 1e6;
+        double max = sorted.get(sorted.size() - 1) / 1e6;
+        String line = String.format(Locale.ROOT,
+                "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
+                        + "p50=%.2f p95=%.2f p99=%.2f max=%.2f",
+                ticks, moves, sorted.size(), p50, p95, p99, max);
+        System.out.println(line);
+        if (log != null) {
+            log.println(line);
+            log.flush();
+        }
+    }
+
+    private static double percentile(List<Long> sorted, int percent) {
+        int index = (int) Math.ceil(sorted.size() * percent / 100.0) - 1;
+        index = Math.max(0, Math.min(index, sorted.size() - 1));
+        return sorted.get(index);
+    }
+
     private static void report(Object server) throws Exception {
         long[] times = (long[]) getTickTimes.invoke(server);
+        int serverTick = (Integer) getTickCount.invoke(server);
+        // The tick-time ring is indexed by tickCount % length; copy only the
+        // ticks that happened since the previous report so the summary has one
+        // sample per tick and no duplicates.
+        long from = Math.max(lastSeenTick, serverTick - (long) times.length);
+        for (long t = from; t < serverTick; t++) {
+            long value = times[(int) (t % times.length)];
+            if (value > 0) {
+                tickNanos.add(value);
+            }
+        }
+        lastSeenTick = serverTick;
         long max = 0;
         long sum = 0;
         int count = 0;
