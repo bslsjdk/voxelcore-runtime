@@ -43,6 +43,7 @@ public final class ChunkRunner {
     private static int telemetryIntervalTicks = 100;
     private static int holdTicks = 0;
     private static int readyTarget = 0;
+    private static int movesTarget = 0;
 
     private static Object ticketType;
     private static Method addTicket;
@@ -61,6 +62,9 @@ public final class ChunkRunner {
     private static long readyChunks;
     private static long startedNanos;
     private static long lastReadyCount;
+    private static long preloadedChunks;
+    private static long lastLoadedChunks;
+    private static long readySamples;
     private static long ticks;
     private static long moves;
     private static int spiralX;
@@ -110,6 +114,14 @@ public final class ChunkRunner {
             if (readyTarget > 0 && readyChunks >= readyTarget && !finished) {
                 System.out.println(PREFIX + "target reached ready=" + readyChunks
                         + " ticks=" + ticks + " moves=" + moves);
+                printSummary();
+                finished = true;
+                return;
+            }
+            if (movesTarget > 0 && moves >= movesTarget && !finished) {
+                System.out.println(PREFIX + "workload complete moves=" + moves
+                        + " ticks=" + ticks + " ready=" + readyChunks
+                        + " preloaded=" + preloadedChunks);
                 printSummary();
                 finished = true;
                 return;
@@ -182,6 +194,7 @@ public final class ChunkRunner {
                 intProperty("voxelcore.runner.telemetryIntervalTicks", 100));
         holdTicks = intProperty("voxelcore.runner.holdTicks", 0);
         readyTarget = intProperty("voxelcore.runner.readyTarget", 0);
+        movesTarget = intProperty("voxelcore.runner.movesTarget", 0);
     }
 
     private static void openLog() {
@@ -236,10 +249,20 @@ public final class ChunkRunner {
 
     private static void advance() throws Exception {
         long[] chunk = nextSpiral();
+        // A radius-8 ticket already preloads the next few centres at step 1,
+        // so an immediate getChunkNow hit says nothing about generation speed.
+        // Those chunks are counted as preloaded and excluded from the latency
+        // samples instead of producing a fake sub-millisecond "ready" number.
+        boolean alreadyLoaded = getChunkNow.invoke(
+                cache, (int) chunk[0], (int) chunk[1]) != null;
         addTicket.invoke(cache, ticketType,
                 chunkPosCtor.newInstance((int) chunk[0], (int) chunk[1]), radius);
         active.addLast(chunk);
-        pending.addLast(new long[]{chunk[0], chunk[1], System.nanoTime(), 0});
+        if (alreadyLoaded) {
+            preloadedChunks++;
+        } else {
+            pending.addLast(new long[]{chunk[0], chunk[1], System.nanoTime(), 0});
+        }
         moves++;
         while (active.size() > keep) {
             long[] old = active.removeFirst();
@@ -269,6 +292,7 @@ public final class ChunkRunner {
             if (chunk != null) {
                 readyNanos.add(System.nanoTime() - trace[2]);
                 readyChunks++;
+                readySamples++;
                 it.remove();
             }
         }
@@ -310,13 +334,22 @@ public final class ChunkRunner {
         double readyP50 = ready.isEmpty() ? 0 : percentile(ready, 50) / 1e6;
         double readyP95 = ready.isEmpty() ? 0 : percentile(ready, 95) / 1e6;
         double wall = startedNanos == 0 ? 0 : (System.nanoTime() - startedNanos) / 1e9;
-        double perSec = wall == 0 ? 0 : readyChunks / wall;
+        long loadedNow = 0;
+        try {
+            loadedNow = ((Integer) getLoadedChunks.invoke(cache)).longValue();
+        } catch (Exception ignored) {
+            // Summary stays usable even if the counter is unavailable.
+        }
+        double loadedPerSec = wall == 0 ? 0 : (loadedNow - lastLoadedChunks) / wall;
         String line = String.format(Locale.ROOT,
                 PREFIX + "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
                         + "p50=%.2f p95=%.2f p99=%.2f max=%.2f "
-                        + "chunksReady=%d readyPerSec=%.2f readyP50ms=%.1f readyP95ms=%.1f wallSeconds=%.1f",
+                        + "chunksReady=%d preloaded=%d readySamples=%d "
+                        + "readyP50ms=%.1f readyP95ms=%.1f loadedChunks=%d "
+                        + "loadedPerSec=%.2f wallSeconds=%.1f",
                 ticks, moves, sorted.size(), p50, p95, p99, max,
-                readyChunks, perSec, readyP50, readyP95, wall);
+                readyChunks, preloadedChunks, readySamples,
+                readyP50, readyP95, loadedNow, loadedPerSec, wall);
         System.out.println(line);
         if (log != null) {
             log.println(line);
@@ -363,12 +396,16 @@ public final class ChunkRunner {
         long maxMb = rt.maxMemory() / (1024 * 1024);
         long readyDelta = readyChunks - lastReadyCount;
         lastReadyCount = readyChunks;
+        long loadedDelta = chunks - lastLoadedChunks;
+        lastLoadedChunks = chunks;
         double readyPerSec = readyDelta / (telemetryIntervalTicks / 20.0);
+        double loadedPerSec = loadedDelta / (telemetryIntervalTicks / 20.0);
         String line = String.format(Locale.ROOT,
                 "ticks=%d moves=%d chunks=%d pending=%d avgTickMs=%.2f "
-                        + "maxTickMs=%.2f usedMb=%d maxMb=%d ready=%d readyPerSec=%.2f",
+                        + "maxTickMs=%.2f usedMb=%d maxMb=%d ready=%d "
+                        + "readyPerSec=%.2f loadedPerSec=%.2f preloaded=%d",
                 ticks, moves, chunks, pending, avgMs, maxMs, usedMb, maxMb,
-                readyChunks, readyPerSec);
+                readyChunks, readyPerSec, loadedPerSec, preloadedChunks);
         System.out.println(PREFIX + line);
         if (log != null) {
             log.println(line);
