@@ -90,8 +90,14 @@ public final class VoxelCoreAgent {
                 throw new IllegalStateException(
                         "agent code source has no location");
             }
+            java.io.File source = new java.io.File(location.toURI());
+            if (source.isDirectory()) {
+                // Running from an exploded classpath (tests): the bridge is
+                // already visible to the system loader that owns the agent.
+                return;
+            }
             supplied.appendToBootstrapClassLoaderSearch(
-                    new java.util.jar.JarFile(new java.io.File(location.toURI())));
+                    new java.util.jar.JarFile(source));
         } catch (Exception failure) {
             throw new IllegalStateException(
                     "cannot expose the VoxelCore bridge to the bootstrap class loader",
