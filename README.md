@@ -1,66 +1,49 @@
-# VoxelCore Runtime
+# VoxelCore
 
-VoxelCore is a Java-first project for building, loading, and running our optimized Minecraft Java Edition 26.3.
+VoxelCore 是一个 Java 优先的 Minecraft Java Edition 26.3 运行时优化项目。
 
-## Goal
+它不改写、不重新分发游戏本体，而是通过 JVM 启动期注入进入原版 Minecraft 的运行环境，在类加载阶段用字节码变换改造关键路径，并把优化拆成可独立开关的模块。
 
-Understand Minecraft's real execution pipeline, identify its expensive paths, and improve those paths through carefully measured Java-level restructuring and runtime engineering.
+## 目标
 
-The project focuses on the game itself. Its deliverable is a locally built optimized Minecraft artifact, launched and managed by VoxelCore.
+- 以原版 Minecraft 26.3 为研究和改造对象，先理解真实调用链、数据结构和热点，再动手。
+- 优先 Java 与 HotSpot 本身的能力（内联、逃逸分析、数据布局、SIMD 等），只有测量证明必要时才引入其他技术。
+- 交付形态是能在自己合法取得的游戏环境中生效的补丁，不对外分发修改版游戏。
+- 原版直接可用：不依赖任何模组加载器。
 
-## Architecture
+## 当前能力
 
-~~~text
-Local Minecraft installation
-          |
-          v
- Version-pinned analysis
-          |
-          v
- VoxelCore optimization tools
-          |
-          v
- Optimized Minecraft artifact
-          |
-          v
- VoxelCore distribution
-          |
-          v
-    VoxelCore Loader
-          |
-          v
-          JVM
-~~~
+- **启动注入**：`-javaagent:voxelcore-loader.jar` 加载 `VoxelCoreAgent.premain`，在类加载期挂上 `VoxelCoreTransformer`。
+- **原版入口**：`VanillaMainIntegrationRule` 在 `net.minecraft.client.main.Main#main` 方法开头插入回调，此时没有任何 Minecraft 类被初始化，模块注册的规则能覆盖后续加载的全部游戏类。
+- **模块运行时**：从 `voxelcore/mods` 目录（或 `-Dvoxelcore.modsDir`）用 `ServiceLoader` 发现模块 JAR，按依赖顺序初始化，规则先暂存、全部成功后原子提交。
+- **变换管线**：规则按注册顺序串联执行；任一规则失败则整条管线放弃并保留原字节码；未匹配的类原样通过。
+- **Fabric 适配**：保留 Fabric Loader 0.20.1 `Knot.init` 返回点的交接规则（仅作兼容路径，不是前提）。
 
-The build pipeline will use the method best supported by the exact 26.3 toolchain. Source-level rebuilding, remapped development outputs, and build-time bytecode transformation will be evaluated before choosing an implementation.
+尚未完成：真实 Minecraft 客户端带 agent 启动验证、JFR 采样入口、任何性能优化。当前不声称有性能收益。
 
-## Engineering principles
+## 构建与验证
 
-- Understand the full call chain and data model before changing a hot path.
-- Prefer Java and the JVM's optimization capabilities; introduce other execution technologies only when measurements justify them.
-- Preserve a reference implementation for behavior comparisons.
-- Prove correctness before benchmarking.
-- Record repeatable measurements, including workload, runtime, warm-up, variance, allocations, and frame-time percentiles.
-- Treat hypotheses, analytical estimates, and measured results as different kinds of evidence.
-- Keep Minecraft binaries, assets, credentials, worlds, and saves outside this repository. The user supplies their own local game installation.
+需要 JDK 25：
 
-## Current status
-
-The repository currently contains the initial launch-plan model, process launcher boundary, build setup, and Minecraft 26.3 launch-contract research plan.
-
-The launch code does not yet resolve the official version metadata, assemble all runtime dependencies, build the optimized game artifact, or launch a live Minecraft client. No performance improvement is claimed.
-
-## Build and verify
-
-Requires JDK 25 for building VoxelCore:
-
-~~~sh
+```sh
 ./gradlew clean check build
-~~~
+```
 
-The Minecraft game runtime version will be derived from the inspected 26.3 launch metadata, independently of the VoxelCore build JDK.
+CI 另跑一项真实形状校验，把原版入口规则应用到官方 26.3 客户端 jar 的 `Main.class` 上：
 
-## Research
+```sh
+./gradlew mcShapeCheck -PminecraftClientJar=/path/to/26.3.jar
+```
 
-- [Architecture overview](docs/architecture/overview.md)
-- [Minecraft 26.3 launch contract](docs/research/minecraft-26.3-launch-contract.md)
+## 启动方式
+
+```sh
+java -javaagent:build/libs/voxelcore-loader-0.1.0.jar <原版启动参数>
+```
+
+## 约束
+
+- 没测量过的热点不改。
+- 每次优化都要有行为等价验证，再做性能对比。
+- 记录可复现的测量：工作负载、JVM、预热、方差、分配、帧时间分位。
+- 仓库不保存 Minecraft 二进制、资源、凭据与存档。

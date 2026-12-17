@@ -17,17 +17,90 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
 }
 
-tasks.register("verifyLaunchPlan", JavaExec) {
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = "dev.voxelcore.launch.LaunchPlanChecks"
+sourceSets {
+    agentProbe {
+        java.srcDir "src/agentProbe/java"
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
+
+    moduleProbe {
+        java.srcDir "src/moduleProbe/java"
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
+
+    mcProbe {
+        java.srcDir "src/mcProbe/java"
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
 }
 
-// The project uses dependency-free executable checks instead of JUnit.
+tasks.named("jar", Jar) {
+    manifest {
+        attributes(
+                "Premain-Class": "dev.voxelcore.bootstrap.VoxelCoreAgent",
+                "Can-Retransform-Classes": "false",
+                "Implementation-Title": "VoxelCore Loader",
+                "Implementation-Version": project.version
+        )
+    }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+tasks.register("moduleProbeJar", Jar) {
+    dependsOn tasks.named("moduleProbeClasses")
+    archiveFileName = "voxelcore-probe-module.jar"
+    destinationDirectory = layout.buildDirectory.dir("module-probe-mods")
+    from sourceSets.moduleProbe.output
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+tasks.register("coreChecks", JavaExec) {
+    dependsOn tasks.named("testClasses")
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "dev.voxelcore.verification.CoreInvariantChecks"
+}
+
+def agentJar = tasks.named("jar", Jar).flatMap { it.archiveFile }
+def agentJarPath = agentJar.get().asFile.absolutePath
+def moduleProbeDirectoryPath =
+        layout.buildDirectory.dir("module-probe-mods").get().asFile.absolutePath
+
+tasks.register("agentSmokeTest", JavaExec) {
+    dependsOn tasks.named("jar"),
+            tasks.named("agentProbeClasses"),
+            tasks.named("moduleProbeJar")
+    classpath = sourceSets.agentProbe.runtimeClasspath
+    mainClass = "dev.voxelcore.probe.AgentProbeApplication"
+    jvmArgs("-javaagent:" + agentJarPath)
+    systemProperty("voxelcore.modsDir", moduleProbeDirectoryPath)
+}
+
+// Verifies the vanilla entry rule against a real Minecraft client jar.
+// Skipped unless -PminecraftClientJar=<path> is supplied.
+tasks.register("mcShapeCheck", JavaExec) {
+    dependsOn tasks.named("mcProbeClasses")
+    classpath = sourceSets.mcProbe.runtimeClasspath
+    mainClass = "dev.voxelcore.probe.McShapeCheck"
+    def clientJar = providers.gradleProperty("minecraftClientJar")
+    doFirst {
+        if (!clientJar.present) {
+            throw new GradleException(
+                    "mcShapeCheck requires -PminecraftClientJar=/path/to/26.3.jar")
+        }
+        args(clientJar.get())
+    }
+}
+
+// Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.
 tasks.named("test") {
     failOnNoDiscoveredTests = false
 }
 
 tasks.named("check") {
-    dependsOn tasks.named("verifyLaunchPlan")
+    dependsOn tasks.named("coreChecks"), tasks.named("agentSmokeTest")
 }
