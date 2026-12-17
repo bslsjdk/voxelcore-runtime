@@ -94,6 +94,10 @@ public final class ServerLiveCheck {
         command.add("-Dvoxelcore.runner.telemetryIntervalTicks=100");
         command.add("-Dvoxelcore.runner.holdTicks=" + (HOLD_SECONDS * 20 - 100));
         command.add("-Dvoxelcore.runner.log=" + runDir.resolve("runner.log"));
+        String optimizePalette = System.getProperty(
+                "voxelcore.live.optimizePalette", "true");
+        command.add("-Dvoxelcore.optimize.palette=" + optimizePalette);
+        System.out.println("VOXELCORE_LIVE_AB optimizePalette=" + optimizePalette);
         command.add("-jar");
         command.add(serverJar.toString());
         command.add("nogui");
