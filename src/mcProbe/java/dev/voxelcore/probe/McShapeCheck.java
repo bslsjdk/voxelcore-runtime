@@ -116,7 +116,7 @@ public final class McShapeCheck {
         }
         String text = new String(transformed, StandardCharsets.ISO_8859_1);
         for (String required : new String[]{
-                "idFor$voxelcore", "voxelcore$lastKey", "voxelcore$lastId"}) {
+                "idFor$voxelcore", "voxelcore$lastId", "values"}) {
             if (!text.contains(required)) {
                 throw new IllegalStateException(
                         "transformed palette is missing " + required);
