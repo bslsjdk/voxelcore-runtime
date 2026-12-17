@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * available while the game classes are still being loaded, so verification is
  * performed by the shape check against the real game jar instead.</p>
  */
-public final class EntryPointRule implements ClassTransformRule {
+public class EntryPointRule implements ClassTransformRule {
     private static final String MAIN_NAME = "main";
     private static final String MAIN_DESCRIPTOR = "([Ljava/lang/String;)V";
     private static final ClassDesc AGENT_CLASS =
