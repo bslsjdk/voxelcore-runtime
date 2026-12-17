@@ -87,6 +87,9 @@ tasks.register("agentSmokeTest", JavaExec) {
 // 26.3 client jar from Mojang's public metadata into the build directory.
 def minecraftClientJarProvider = providers.gradleProperty("minecraftClientJar")
 def cachedClientJar = layout.buildDirectory.file("mc-cache/26.3.jar")
+def resolvedClientJar = minecraftClientJarProvider.present
+        ? minecraftClientJarProvider.get()
+        : cachedClientJar.get().asFile.absolutePath
 
 tasks.register("fetchMinecraftClientJar") {
     outputs.upToDateWhen { false }
@@ -98,7 +101,7 @@ tasks.register("fetchMinecraftClientJar") {
             }
             return
         }
-        File target = cachedClientJar.get().asFile
+        File target = new File(resolvedClientJar)
         if (target.isFile() && target.length() > 40_000_000L) {
             return
         }
@@ -122,12 +125,7 @@ tasks.register("mcShapeCheck", JavaExec) {
     dependsOn tasks.named("mcProbeClasses"), tasks.named("fetchMinecraftClientJar")
     classpath = sourceSets.mcProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.McShapeCheck"
-    doFirst {
-        File target = minecraftClientJarProvider.present
-                ? new File(minecraftClientJarProvider.get())
-                : cachedClientJar.get().asFile
-        args(target.absolutePath)
-    }
+    args(resolvedClientJar)
 }
 
 // Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.
