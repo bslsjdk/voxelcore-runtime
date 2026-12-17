@@ -84,6 +84,34 @@ public final class JfrRecorder {
     }
 
     /**
+     * Dumps the recording into a temp file and only then replaces the real
+     * output. A failed dump truncates its target, which would otherwise wipe
+     * a good snapshot taken while the JVM was still healthy.
+     */
+    private void writeAtomically(Recording active) {
+        Path temp = output.resolveSibling(output.getFileName() + ".tmp");
+        try {
+            Files.deleteIfExists(temp);
+            active.dump(temp);
+            long size = Files.exists(temp) ? Files.size(temp) : 0L;
+            if (size <= 0L) {
+                throw new IOException("empty snapshot");
+            }
+            try {
+                Files.move(temp, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            System.err.println("[VoxelCore] JFR snapshot written: " + output
+                    + " bytes=" + size);
+        } catch (Exception failure) {
+            System.err.println("[VoxelCore] JFR snapshot failed for " + output
+                    + ": " + failure);
+        }
+    }
+
+    /**
      * Flushes the recording to its destination file. Safe to call more than
      * once, and safe to call when the JVM is already shutting down.
      */
