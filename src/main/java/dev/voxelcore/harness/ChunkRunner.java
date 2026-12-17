@@ -72,6 +72,8 @@ public final class ChunkRunner {
     private static int spiralLeg = 1;
     private static int spiralLegDone;
     private static int spiralDir;
+    private static int stepDx;
+    private static int stepDz;
     private static PrintWriter log;
     private static final List<Long> tickNanos = new ArrayList<>();
 
@@ -249,26 +251,33 @@ public final class ChunkRunner {
 
     private static void advance() throws Exception {
         long[] chunk = nextSpiral();
-        // A radius-8 ticket already preloads the next few centres at step 1,
-        // so an immediate getChunkNow hit says nothing about generation speed.
-        // Those chunks are counted as preloaded and excluded from the latency
-        // samples instead of producing a fake sub-millisecond "ready" number.
+        // The centre chunk is always already loaded: at radius 8 and step 1 the
+        // previous tickets cover it, and even the next few centres are covered.
+        // Probing the centre therefore reports a fake sub-millisecond "ready"
+        // and hides whether generation keeps up. The probe is the chunk at the
+        // leading edge of the ticket (centre + radius along the travel
+        // direction): that is the chunk this move actually asks the generator
+        // to produce.
+        long probeX = chunk[0] + (long) stepDx * radius;
+        long probeZ = chunk[1] + (long) stepDz * radius;
         boolean alreadyLoaded = getChunkNow.invoke(
-                cache, (int) chunk[0], (int) chunk[1]) != null;
+                cache, (int) probeX, (int) probeZ) != null;
         addTicket.invoke(cache, ticketType,
                 chunkPosCtor.newInstance((int) chunk[0], (int) chunk[1]), radius);
         active.addLast(chunk);
         if (alreadyLoaded) {
             preloadedChunks++;
-        } else {
-            pending.addLast(new long[]{chunk[0], chunk[1], System.nanoTime(), 0});
+        } else if (!isPending(probeX, probeZ)) {
+            pending.addLast(new long[]{probeX, probeZ, System.nanoTime(), 0});
         }
         moves++;
         while (active.size() > keep) {
             long[] old = active.removeFirst();
             removeTicket.invoke(cache, ticketType,
                     chunkPosCtor.newInstance((int) old[0], (int) old[1]), radius);
-            pending.removeIf(trace -> trace[0] == old[0] && trace[1] == old[1]);
+            // Pending entries are frontier probes; they are tracked by their
+            // own coordinates and do not need to be re-mapped when a ticket
+            // behind the frontier is released.
         }
     }
 
@@ -298,15 +307,26 @@ public final class ChunkRunner {
         }
     }
 
+    private static boolean isPending(long x, long z) {
+        for (long[] trace : pending) {
+            if (trace[0] == x && trace[1] == z) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Square spiral in chunk space: new terrain every step, no repeats. */
     private static long[] nextSpiral() {
         long cx = spiralX;
         long cz = spiralZ;
+        stepDx = 0;
+        stepDz = 0;
         switch (spiralDir) {
-            case 0 -> spiralX += step;
-            case 1 -> spiralZ += step;
-            case 2 -> spiralX -= step;
-            default -> spiralZ -= step;
+            case 0 -> { spiralX += step; stepDx = step; }
+            case 1 -> { spiralZ += step; stepDz = step; }
+            case 2 -> { spiralX -= step; stepDx = -step; }
+            default -> { spiralZ -= step; stepDz = -step; }
         }
         spiralLegDone++;
         if (spiralLegDone >= spiralLeg) {
