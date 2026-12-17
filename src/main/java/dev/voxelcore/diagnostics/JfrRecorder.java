@@ -2,6 +2,8 @@ package dev.voxelcore.diagnostics;
 
 import jdk.jfr.Recording;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -25,6 +27,14 @@ public final class JfrRecorder {
     public static JfrRecorder start(Path output) {
         Objects.requireNonNull(output, "output");
         Path normalized = output.toAbsolutePath().normalize();
+        try {
+            if (normalized.getParent() != null) {
+                Files.createDirectories(normalized.getParent());
+            }
+        } catch (IOException failure) {
+            throw new IllegalStateException(
+                    "cannot create profile directory for " + normalized, failure);
+        }
         Recording recording = new Recording();
         recording.setName("voxelcore");
         recording.setToDisk(false);
