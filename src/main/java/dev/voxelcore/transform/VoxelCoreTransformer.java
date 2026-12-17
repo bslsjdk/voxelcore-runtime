@@ -37,6 +37,11 @@ public final class VoxelCoreTransformer implements ClassFileTransformer {
             return null;
         }
 
+        if (Boolean.getBoolean("voxelcore.debug.transform")) {
+            System.err.println("[VoxelCore] transforming " + className
+                    + " with " + rules.size() + " rule(s)");
+        }
+
         byte[] currentBytes = classfileBuffer;
         try {
             for (ClassTransformRule rule : rules) {
