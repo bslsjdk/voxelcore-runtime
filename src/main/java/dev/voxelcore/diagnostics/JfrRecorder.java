@@ -52,8 +52,10 @@ public final class JfrRecorder {
         }
         dumped = true;
         try {
-            recording.stop();
+            // An in-memory recording must be dumped before it is stopped;
+            // stopping it first discards the recorded data.
             recording.dump(output);
+            recording.stop();
         } catch (Exception failure) {
             throw new IllegalStateException(
                     "failed to dump JFR profile to " + output, failure);
