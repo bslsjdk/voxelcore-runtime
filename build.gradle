@@ -1,0 +1,60 @@
+plugins {
+    id "java"
+}
+
+group = "dev.voxelcore"
+version = providers.gradleProperty("voxelcore_version").get()
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = "UTF-8"
+}
+
+sourceSets {
+    agentProbe {
+        java.srcDir "src/agentProbe/java"
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
+}
+
+tasks.named("jar", Jar) {
+    manifest {
+        attributes(
+                "Premain-Class": "dev.voxelcore.bootstrap.VoxelCoreAgent",
+                "Can-Retransform-Classes": "false",
+                "Implementation-Title": "VoxelCore Loader",
+                "Implementation-Version": project.version
+        )
+    }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+tasks.register("coreChecks", JavaExec) {
+    dependsOn tasks.named("testClasses")
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "dev.voxelcore.verification.CoreInvariantChecks"
+}
+
+def agentJar = tasks.named("jar", Jar).flatMap { it.archiveFile }
+
+tasks.register("agentSmokeTest", JavaExec) {
+    dependsOn tasks.named("jar"), tasks.named("agentProbeClasses")
+    classpath = sourceSets.agentProbe.runtimeClasspath
+    mainClass = "dev.voxelcore.probe.AgentProbeApplication"
+    doFirst {
+        jvmArgs("-javaagent:" + agentJar.get().asFile.absolutePath)
+    }
+}
+
+tasks.named("check") {
+    dependsOn tasks.named("coreChecks"), tasks.named("agentSmokeTest")
+}

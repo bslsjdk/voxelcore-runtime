@@ -1,0 +1,24 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Local game runtime data (never commit game installations or saves)
+run/
+logs/
+crash-reports/
+options.txt
+saves/
+screenshots/
+
+# IDEs
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.vscode/
+
+# JVM crash dumps
+hs_err_pid*
+replay_pid*
