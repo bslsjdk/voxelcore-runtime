@@ -445,6 +445,11 @@ public final class ChunkRunner {
     }
 
     private static void printSummary() {
+        // Every termination path funnels through here, so this is the one spot
+        // where the profile is snapshotted while the JVM is still alive. Doing
+        // it from a shutdown hook raced with JFR shutdown and sometimes wrote
+        // nothing at all.
+        dev.voxelcore.bootstrap.VoxelCoreAgent.dumpProfile();
         if (tickNanos.isEmpty()) {
             return;
         }
