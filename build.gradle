@@ -122,6 +122,10 @@ tasks.register("serverLiveCheck", JavaExec) {
     classpath = sourceSets.mcProbe.runtimeClasspath
     mainClass = "dev.voxelcore.probe.ServerLiveCheck"
     outputs.upToDateWhen { false }
+    systemProperty("voxelcore.live.holdSeconds",
+            providers.systemProperty("voxelcore.live.holdSeconds").getOrElse("60"))
+    systemProperty("voxelcore.live.optimizePalette",
+            providers.systemProperty("voxelcore.live.optimizePalette").getOrElse("true"))
     args(
             tasks.named("jar", Jar).get().archiveFile.get().asFile.absolutePath,
             layout.buildDirectory.file("mc-cache/26.3-server.jar").get().asFile.absolutePath,
