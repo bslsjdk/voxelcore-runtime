@@ -55,6 +55,11 @@ tasks.register("agentSmokeTest", JavaExec) {
     }
 }
 
+// Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
 tasks.named("check") {
     dependsOn tasks.named("coreChecks"), tasks.named("agentSmokeTest")
 }
