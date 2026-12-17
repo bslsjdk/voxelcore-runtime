@@ -42,6 +42,7 @@ public final class ChunkRunner {
     private static int moveIntervalTicks = 20;
     private static int telemetryIntervalTicks = 100;
     private static int holdTicks = 0;
+    private static int readyTarget = 0;
 
     private static Object ticketType;
     private static Method addTicket;
@@ -106,6 +107,13 @@ public final class ChunkRunner {
                 advance();
             }
             pollReady();
+            if (readyTarget > 0 && readyChunks >= readyTarget && !finished) {
+                System.out.println(PREFIX + "target reached ready=" + readyChunks
+                        + " ticks=" + ticks + " moves=" + moves);
+                printSummary();
+                finished = true;
+                return;
+            }
             if (ticks % telemetryIntervalTicks == 0) {
                 report(server);
             }
@@ -173,6 +181,7 @@ public final class ChunkRunner {
         telemetryIntervalTicks = Math.max(1,
                 intProperty("voxelcore.runner.telemetryIntervalTicks", 100));
         holdTicks = intProperty("voxelcore.runner.holdTicks", 0);
+        readyTarget = intProperty("voxelcore.runner.readyTarget", 0);
     }
 
     private static void openLog() {
