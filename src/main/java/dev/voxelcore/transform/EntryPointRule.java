@@ -100,12 +100,12 @@ public class EntryPointRule implements ClassTransformRule {
         if (resolver != null) {
             return resolver;
         }
-        resolver = suppliedResolver != null
-                ? suppliedResolver.cached()
+        resolver = new LenientHierarchyResolver(suppliedResolver != null
+                ? suppliedResolver
                 : ClassHierarchyResolver
                         .ofResourceParsing(ClassLoader.getSystemClassLoader())
-                        .orElse(ClassHierarchyResolver.defaultResolver())
-                        .cached();
+                        .orElse(ClassHierarchyResolver.defaultResolver()))
+                .cached();
         cachedResolver = resolver;
         return resolver;
     }

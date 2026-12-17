@@ -1,6 +1,7 @@
 package dev.voxelcore.probe;
 
 import dev.voxelcore.api.transform.ClassTransformRule;
+import dev.voxelcore.transform.LenientHierarchyResolver;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
 
@@ -63,7 +64,7 @@ public final class McShapeCheck {
         if (original == null) {
             throw new IllegalStateException("client jar has no Main class");
         }
-        checkEntry(jar, new VanillaMainIntegrationRule(jarHierarchyResolver(jar)),
+        checkEntry(jar, new VanillaMainIntegrationRule(lenientJarResolver(jar)),
                 original, false);
     }
 
@@ -90,7 +91,7 @@ public final class McShapeCheck {
             ClassTransformRule rule = new VanillaServerMainIntegrationRule(
                     "voxelcore.vanilla.server-main",
                     VanillaServerMainIntegrationRule.TARGET,
-                    jarHierarchyResolver(temp));
+                    lenientJarResolver(temp));
             checkEntry(jar, rule, original, true);
         } finally {
             Files.deleteIfExists(temp);
@@ -150,6 +151,10 @@ public final class McShapeCheck {
                         "cannot read class file for " + name, failure);
             }
         }).orElse(ClassHierarchyResolver.defaultResolver()).cached();
+    }
+
+    private static ClassHierarchyResolver lenientJarResolver(Path jar) throws Exception {
+        return new LenientHierarchyResolver(jarHierarchyResolver(jar)).cached();
     }
 
     /**
