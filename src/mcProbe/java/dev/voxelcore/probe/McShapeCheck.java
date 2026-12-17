@@ -1,6 +1,7 @@
 package dev.voxelcore.probe;
 
 import dev.voxelcore.api.transform.ClassTransformRule;
+import dev.voxelcore.transform.CachingHierarchyResolver;
 import dev.voxelcore.transform.LenientHierarchyResolver;
 import dev.voxelcore.transform.VanillaMainIntegrationRule;
 import dev.voxelcore.transform.VanillaServerMainIntegrationRule;
@@ -120,7 +121,7 @@ public final class McShapeCheck {
 
     private static ClassHierarchyResolver lenientJarResolver(Path jar) throws Exception {
         ZipFile zip = new ZipFile(jar.toFile());
-        ClassHierarchyResolver resolver = ClassHierarchyResolver.ofResourceParsing(desc -> {
+        ClassHierarchyResolver base = new CachingHierarchyResolver(desc -> {
             String name = desc.descriptorString();
             if (name.startsWith("L") && name.endsWith(";")) {
                 name = name.substring(1, name.length() - 1);
@@ -129,14 +130,14 @@ public final class McShapeCheck {
             if (entry == null) {
                 return null;
             }
-            try {
-                return (InputStream) zip.getInputStream(entry);
+            try (InputStream stream = zip.getInputStream(entry)) {
+                return stream.readAllBytes();
             } catch (Exception failure) {
                 throw new IllegalStateException(
                         "cannot read class file for " + name, failure);
             }
-        });
-        return new LenientHierarchyResolver(resolver).cached();
+        }, ClassHierarchyResolver.defaultResolver());
+        return new LenientHierarchyResolver(base).cached();
     }
 
     /**

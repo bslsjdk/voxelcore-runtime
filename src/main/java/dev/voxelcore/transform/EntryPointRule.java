@@ -95,17 +95,29 @@ public class EntryPointRule implements ClassTransformRule {
         return transformed;
     }
 
+    private static byte[] readClassBytes(java.lang.constant.ClassDesc desc) {
+        String name = desc.descriptorString();
+        if (name.startsWith("L") && name.endsWith(";")) {
+            name = name.substring(1, name.length() - 1);
+        }
+        try (java.io.InputStream stream = ClassLoader.getSystemClassLoader()
+                .getResourceAsStream(name + ".class")) {
+            return stream == null ? null : stream.readAllBytes();
+        } catch (java.io.IOException failure) {
+            return null;
+        }
+    }
+
     private ClassHierarchyResolver resolver() {
         ClassHierarchyResolver resolver = cachedResolver;
         if (resolver != null) {
             return resolver;
         }
-        resolver = new LenientHierarchyResolver(suppliedResolver != null
+        resolver = suppliedResolver != null
                 ? suppliedResolver
-                : ClassHierarchyResolver
-                        .ofResourceParsing(ClassLoader.getSystemClassLoader())
-                        .orElse(ClassHierarchyResolver.defaultResolver()))
-                .cached();
+                : new LenientHierarchyResolver(new CachingHierarchyResolver(
+                        EntryPointRule::readClassBytes,
+                        ClassHierarchyResolver.defaultResolver())).cached();
         cachedResolver = resolver;
         return resolver;
     }
