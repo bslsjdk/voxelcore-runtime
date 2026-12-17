@@ -27,3 +27,156 @@ jobs:
 
       - name: Verify loader
         run: ./gradlew --no-daemon clean check build
+
+      - name: Upload agent jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxelcore-agent
+          path: build/libs/voxelcore-loader-*.jar
+          if-no-files-found: error
+
+  server-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build agent jar
+        run: ./gradlew --no-daemon build -x test
+
+      - name: Fetch Minecraft 26.3 server jar
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mc
+          python3 - <<'PY'
+          import json, urllib.request
+          manifest = json.load(urllib.request.urlopen(
+              'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', timeout=60))
+          entry = next(v for v in manifest['versions'] if v['id'] == '26.3')
+          meta = json.load(urllib.request.urlopen(entry['url'], timeout=60))
+          url = meta['downloads']['server']['url']
+          urllib.request.urlretrieve(url, '/tmp/mc/26.3-server.jar')
+          print('downloaded', url)
+          PY
+          ls -l /tmp/mc/26.3-server.jar
+
+      - name: Run dedicated server with the agent attached
+        run: |
+          set -euo pipefail
+          mkdir -p run
+          cd run
+          echo 'eula=true' > eula.txt
+          cat > server.properties <<'PROPS'
+          online-mode=false
+          level-type=minecraft:flat
+          generate-structures=false
+          view-distance=4
+          simulation-distance=4
+          spawn-protection=0
+          max-tick-time=-1
+          pause-when-empty-seconds=0
+          sync-chunk-writes=false
+          level-seed=1337
+          difficulty=normal
+          PROPS
+          agent="$PWD/../build/libs/voxelcore-loader-0.1.0.jar"
+          test -f "$agent"
+          set +e
+          timeout --signal=TERM 300 java \
+            -Xmx1G \
+            -javaagent:"$agent" \
+            -Dvoxelcore.jfr="$PWD/../build/profiles/server-live.jfr" \
+            -jar /tmp/mc/26.3-server.jar nogui > server.log 2>&1
+          code=$?
+          set -e
+          echo "server exit code: $code"
+          tail -40 server.log
+          echo '--- voxelcore lines ---'
+          grep -F '[VoxelCore]' server.log || true
+          grep -qF '[VoxelCore] game entry reached' server.log
+          grep -qF 'Done (' server.log
+          test -s "$PWD/../build/profiles/server-live.jfr"
+          ls -l "$PWD/../build/profiles/server-live.jfr"
+
+      - name: Summarize the recorded profile
+        run: |
+          set -euo pipefail
+          jfr summary build/profiles/server-live.jfr | head -40
+          jfr summary build/profiles/server-live.jfr > profile-summary.txt
+          grep -q 'voxelcore' profile-summary.txt
+
+      - name: Upload logs and profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-live
+          path: |
+            run/server.log
+            build/profiles/server-live.jfr
+            profile-summary.txt
+          if-no-files-found: ignore
+
+  server-live-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build agent jar
+        run: ./gradlew --no-daemon build -x test
+
+      - name: Fetch Minecraft 26.3 server jar
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mc
+          python3 - <<'PY2'
+          import json, urllib.request
+          manifest = json.load(urllib.request.urlopen(
+              'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', timeout=60))
+          entry = next(v for v in manifest['versions'] if v['id'] == '26.3')
+          meta = json.load(urllib.request.urlopen(entry['url'], timeout=60))
+          url = meta['downloads']['server']['url']
+          urllib.request.urlretrieve(url, '/tmp/mc/26.3-server.jar')
+          PY2
+          ls -l /tmp/mc/26.3-server.jar
+
+      - name: Run fixed-workload palette A/B
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon serverLiveCheck \
+            -Dvoxelcore.live.abRuns=4 \
+            -Dvoxelcore.live.movesTarget=60 \
+            -Dvoxelcore.live.holdSeconds=180
+
+      - name: Upload logs and profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-live-ab
+          path: |
+            build/server-live/**/server.log
+            build/server-live/**/runner.log
+            build/profiles/server-live-*.jfr
+          if-no-files-found: ignore
