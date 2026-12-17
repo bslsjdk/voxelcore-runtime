@@ -139,5 +139,7 @@ public final class ServerLiveCheck {
 
         System.out.println("VOXELCORE_SERVER_LIVE_OK profile=" + profile.getFileName()
                 + " bytes=" + Files.size(profile) + " log=" + logFile.getFileName());
+
+        JfrHotspots.main(new String[]{profile.toString()});
     }
 }
