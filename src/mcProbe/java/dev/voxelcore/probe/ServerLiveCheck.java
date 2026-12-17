@@ -113,7 +113,7 @@ public final class ServerLiveCheck {
 
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
-        command.add("-Xmx1G");
+        command.add("-Xmx" + System.getProperty("voxelcore.live.xmx", "1G"));
         command.add("-XX:+UseG1GC");
         command.add("-javaagent:" + agentJar);
         command.add("-Dvoxelcore.jfr=" + profile);

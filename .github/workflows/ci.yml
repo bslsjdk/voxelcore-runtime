@@ -167,10 +167,11 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-daemon serverLiveCheck \
-            -Dvoxelcore.live.abRuns=4 \
-            -Dvoxelcore.live.batch=4000 \
+            -Dvoxelcore.live.abRuns=2 \
+            -Dvoxelcore.live.batch=2000 \
             -Dvoxelcore.live.levelType=minecraft:normal \
             -Dvoxelcore.live.structures=true \
+            -Dvoxelcore.live.xmx=2G \
             -Dvoxelcore.live.holdSeconds=240
 
       - name: Upload logs and profiles

@@ -114,6 +114,7 @@ public final class JfrHotspots {
         double cpuJvmSum = 0;
         int cpuSamples = 0;
         Map<String, Double> threadCpuSeconds = new HashMap<>();
+        Map<String, Integer> topStacks = new HashMap<>();
 
         try (RecordingFile file = new RecordingFile(profile)) {
             while (file.hasMoreEvents()) {
@@ -256,6 +257,25 @@ public final class JfrHotspots {
                 }
                 String stage = stageOf(frames);
                 samplesByStage.merge(stage, 1, Integer::sum);
+                // Innermost 4 game frames: shows what a bucket like
+                // "scheduling" or "terrain" actually is, so a stage share can
+                // be trusted instead of guessed from the bucket name.
+                StringBuilder key = new StringBuilder(stage).append(" | ");
+                int seen = 0;
+                for (RecordedFrame frame : frames) {
+                    String name = frameName(frame);
+                    if (!name.contains(GAME_PACKAGE)) {
+                        continue;
+                    }
+                    if (seen++ > 0) {
+                        key.append(" <- ");
+                    }
+                    key.append(shortName(name));
+                    if (seen >= 4) {
+                        break;
+                    }
+                }
+                topStacks.merge(key.toString(), 1, Integer::sum);
                 if ("other".equals(stage) && gameFrame != null) {
                     otherByFrame.merge(gameFrame, 1, Integer::sum);
                 }
@@ -275,6 +295,8 @@ public final class JfrHotspots {
         printTop("stage=other breakdown", otherByFrame, windowSamples, 12);
         printParkThreads(parkByThread);
         printThreadCpu(threadCpuSeconds);
+        printTop("window stacks (stage | innermost 4 game frames)",
+                topStacks, windowSamples, 20);
         int workerThreads = 0;
         for (String name : distinctThreads) {
             if (name.startsWith("Worker-Main")) {
@@ -298,16 +320,25 @@ public final class JfrHotspots {
     }
 
     private static String threadName(RecordedEvent event) {
+        // ExecutionSample carries the thread in "sampledThread"; park/monitor
+        // and ThreadCPULoad events use "eventThread". The field is resolved
+        // per event type and the lookup throws when the field is unknown, so
+        // each candidate needs its own try instead of one shared block.
+        RecordedThread thread = null;
+        for (String field : new String[]{"sampledThread", "eventThread"}) {
+            try {
+                thread = event.getThread(field);
+            } catch (RuntimeException ignored) {
+                thread = null;
+            }
+            if (thread != null) {
+                break;
+            }
+        }
+        if (thread == null) {
+            return "?";
+        }
         try {
-            // ExecutionSample carries the thread in "sampledThread"; lock and
-            // park events use "eventThread".
-            RecordedThread thread = event.getThread("sampledThread");
-            if (thread == null) {
-                thread = event.getThread("eventThread");
-            }
-            if (thread == null) {
-                return "?";
-            }
             String javaName = thread.getJavaName();
             if (javaName != null && !javaName.isBlank()) {
                 return javaName;
@@ -437,6 +468,13 @@ public final class JfrHotspots {
             System.out.printf("#%02d %5.1f%% (%d bytes) %s%n",
                     i + 1, share, entry.getValue(), entry.getKey());
         }
+    }
+
+    private static String shortName(String frame) {
+        String trimmed = frame.replace("net.minecraft.", "");
+        int at = trimmed.lastIndexOf('.');
+        return at < 0 ? trimmed : trimmed.substring(0, at + 1)
+                + trimmed.substring(at + 1);
     }
 
     private static String frameName(RecordedFrame frame) {
