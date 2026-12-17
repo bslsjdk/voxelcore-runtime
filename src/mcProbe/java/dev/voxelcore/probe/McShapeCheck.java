@@ -17,7 +17,7 @@ import java.util.zip.ZipFile;
  * <p>The check confirms three things on the actual game build: the rule's
  * method shape still matches the game's {@code main}, the transformed class is
  * larger (a call was inserted), and the transformed constant pool now
- * references {@code VoxelCoreAgent.onGameMainEnter()V}. Full JVM verification
+ * references {@code GameEntry.onGameMainEnter()V}. Full JVM verification
  * needs every referenced library type, which is not available outside a game
  * launch.</p>
  *
@@ -102,7 +102,7 @@ public final class McShapeCheck {
         if (!hasCallbackReference(transformed)) {
             throw new IllegalStateException(
                     "transformed entry has no reference to "
-                            + "VoxelCoreAgent.onGameMainEnter()V: " + rule.id());
+                            + "GameEntry.onGameMainEnter()V: " + rule.id());
         }
 
         System.out.println("VOXELCORE_MC_SHAPE_ENTRY_OK rule=" + rule.id()
@@ -112,7 +112,7 @@ public final class McShapeCheck {
 
     /**
      * Checks the class file constant pool for a Methodref to
-     * {@code dev/voxelcore/bootstrap/VoxelCoreAgent.onGameMainEnter()V}.
+     * {@code dev/voxelcore/bootstrap/GameEntry.onGameMainEnter()V}.
      */
     private static boolean hasCallbackReference(byte[] classBytes) {
         int offset = 8;
@@ -174,7 +174,7 @@ public final class McShapeCheck {
             int nat = methodNameType[i];
             String name = utf8[nameAndTypeName[nat]];
             String descriptor = utf8[nameAndTypeType[nat]];
-            if ("dev/voxelcore/bootstrap/VoxelCoreAgent".equals(owner)
+            if ("dev/voxelcore/bridge/GameEntry".equals(owner)
                     && "onGameMainEnter".equals(name)
                     && "()V".equals(descriptor)) {
                 return true;

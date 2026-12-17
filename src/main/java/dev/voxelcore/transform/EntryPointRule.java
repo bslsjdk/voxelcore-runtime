@@ -15,6 +15,9 @@ import org.objectweb.asm.Opcodes;
  * other game class has been initialized yet. Module transformation rules
  * registered from this point apply to every class the game loads later.</p>
  *
+ * <p>The call targets the bootstrap-visible bridge class, because the game's
+ * own class loader may not see the agent classes.</p>
+ *
  * <p>The call is inserted at offset 0 of the method, where the stack is empty
  * and no branch can target it. The existing stack map frames therefore stay
  * valid once their offsets shift, so frames are copied verbatim instead of
@@ -29,8 +32,8 @@ import org.objectweb.asm.Opcodes;
 public class EntryPointRule implements ClassTransformRule {
     private static final String MAIN_NAME = "main";
     private static final String MAIN_DESCRIPTOR = "([Ljava/lang/String;)V";
-    private static final String AGENT_INTERNAL_NAME =
-            "dev/voxelcore/bootstrap/VoxelCoreAgent";
+    private static final String BRIDGE_INTERNAL_NAME =
+            "dev/voxelcore/bridge/GameEntry";
     private static final String CALLBACK_NAME = "onGameMainEnter";
     private static final String CALLBACK_DESCRIPTOR = "()V";
 
@@ -78,7 +81,7 @@ public class EntryPointRule implements ClassTransformRule {
                         super.visitCode();
                         super.visitMethodInsn(
                                 Opcodes.INVOKESTATIC,
-                                AGENT_INTERNAL_NAME,
+                                BRIDGE_INTERNAL_NAME,
                                 CALLBACK_NAME,
                                 CALLBACK_DESCRIPTOR,
                                 false);

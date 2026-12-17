@@ -1,5 +1,6 @@
 package dev.voxelcore.bootstrap;
 
+import dev.voxelcore.bridge.GameEntry;
 import dev.voxelcore.diagnostics.JfrRecorder;
 import dev.voxelcore.runtime.module.ModuleRuntime;
 import dev.voxelcore.transform.FabricKnotIntegrationRule;
@@ -51,6 +52,8 @@ public final class VoxelCoreAgent {
         }
 
         try {
+            appendBridgeToBootstrap(suppliedInstrumentation);
+            GameEntry.setHook(VoxelCoreAgent::onGameMainEnter);
             TRANSFORMS.register(new VanillaMainIntegrationRule());
             TRANSFORMS.register(new VanillaServerMainIntegrationRule());
             TRANSFORMS.register(new FabricKnotIntegrationRule());
@@ -65,6 +68,34 @@ public final class VoxelCoreAgent {
         } catch (RuntimeException | Error failure) {
             STARTED.set(false);
             throw failure;
+        }
+    }
+
+    /**
+     * Makes {@link GameEntry} visible from every class loader.
+     *
+     * <p>The injected game hook is called from inside the game's own class
+     * loader, which in the dedicated server bundler does not delegate to the
+     * application class loader that owns the agent classes. Appending the
+     * agent jar to the bootstrap search path solves that without touching the
+     * game's loader. Only the bridge class is loaded from there.</p>
+     */
+    private static void appendBridgeToBootstrap(Instrumentation supplied) {
+        try {
+            java.net.URL location = GameEntry.class
+                    .getProtectionDomain()
+                    .getCodeSource()
+                    .getLocation();
+            if (location == null) {
+                throw new IllegalStateException(
+                        "agent code source has no location");
+            }
+            supplied.appendToBootstrapClassLoaderSearch(
+                    new java.util.jar.JarFile(new java.io.File(location.toURI())));
+        } catch (Exception failure) {
+            throw new IllegalStateException(
+                    "cannot expose the VoxelCore bridge to the bootstrap class loader",
+                    failure);
         }
     }
 
