@@ -17,68 +17,12 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
 }
 
-sourceSets {
-    agentProbe {
-        java.srcDir "src/agentProbe/java"
-        compileClasspath += sourceSets.main.output
-        runtimeClasspath += output + compileClasspath
-    }
-
-    moduleProbe {
-        java.srcDir "src/moduleProbe/java"
-        compileClasspath += sourceSets.main.output
-        runtimeClasspath += output + compileClasspath
-    }
-}
-
-tasks.named("jar", Jar) {
-    manifest {
-        attributes(
-                "Premain-Class": "dev.voxelcore.bootstrap.VoxelCoreAgent",
-                "Can-Retransform-Classes": "false",
-                "Implementation-Title": "VoxelCore Loader",
-                "Implementation-Version": project.version
-        )
-    }
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
-}
-
-tasks.register("moduleProbeJar", Jar) {
-    dependsOn tasks.named("moduleProbeClasses")
-    archiveFileName = "voxelcore-probe-module.jar"
-    destinationDirectory = layout.buildDirectory.dir("module-probe-mods")
-    from sourceSets.moduleProbe.output
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
-}
-
-tasks.register("coreChecks", JavaExec) {
+tasks.register("verifyLaunchPlan", JavaExec) {
     dependsOn tasks.named("testClasses")
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = "dev.voxelcore.verification.CoreInvariantChecks"
-}
-
-def agentJar = tasks.named("jar", Jar).flatMap { it.archiveFile }
-def agentJarPath = agentJar.get().asFile.absolutePath
-def moduleProbeDirectoryPath =
-        layout.buildDirectory.dir("module-probe-mods").get().asFile.absolutePath
-
-tasks.register("agentSmokeTest", JavaExec) {
-    dependsOn tasks.named("jar"),
-            tasks.named("agentProbeClasses"),
-            tasks.named("moduleProbeJar")
-    classpath = sourceSets.agentProbe.runtimeClasspath
-    mainClass = "dev.voxelcore.probe.AgentProbeApplication"
-    jvmArgs("-javaagent:" + agentJarPath)
-    systemProperty("voxelcore.modsDir", moduleProbeDirectoryPath)
-}
-
-// Core checks and the agent probe are standalone JavaExec checks, not JUnit tests.
-tasks.named("test") {
-    failOnNoDiscoveredTests = false
+    mainClass = "dev.voxelcore.launch.LaunchPlanChecks"
 }
 
 tasks.named("check") {
-    dependsOn tasks.named("coreChecks"), tasks.named("agentSmokeTest")
+    dependsOn tasks.named("verifyLaunchPlan")
 }
