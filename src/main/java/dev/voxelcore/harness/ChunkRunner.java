@@ -34,6 +34,7 @@ public final class ChunkRunner {
     private static boolean enabled;
     private static boolean started;
     private static boolean broken;
+    private static boolean finished;
 
     private static int radius = 8;
     private static int step = 8;
@@ -61,14 +62,13 @@ public final class ChunkRunner {
     private static int spiralLegDone;
     private static int spiralDir;
     private static PrintWriter log;
-    private static long lastSeenTick;
     private static final List<Long> tickNanos = new ArrayList<>();
 
     private ChunkRunner() {
     }
 
     public static void onServerTick(Object server) {
-        if (broken || server == null) {
+        if (broken || finished || server == null) {
             return;
         }
         try {
@@ -101,8 +101,7 @@ public final class ChunkRunner {
                 System.out.println(PREFIX + "hold complete ticks=" + ticks
                         + " moves=" + moves + " active=" + active.size());
                 printSummary();
-                holdTicks = 0;
-                enabled = false;
+                finished = true;
             }
         } catch (Throwable failure) {
             broken = true;
@@ -268,18 +267,15 @@ public final class ChunkRunner {
 
     private static void report(Object server) throws Exception {
         long[] times = (long[]) getTickTimes.invoke(server);
-        int serverTick = (Integer) getTickCount.invoke(server);
-        // The tick-time ring is indexed by tickCount % length; copy only the
-        // ticks that happened since the previous report so the summary has one
-        // sample per tick and no duplicates.
-        long from = Math.max(lastSeenTick, serverTick - (long) times.length);
-        for (long t = from; t < serverTick; t++) {
-            long value = times[(int) (t % times.length)];
+        // The tick-time ring is a rolling window of recent ticks; every entry
+        // is a completed tick duration. Take the non-zero entries as the sample
+        // set instead of trying to index the ring by tickCount, which is not
+        // guaranteed to advance in lockstep with the ring position.
+        for (long value : times) {
             if (value > 0) {
                 tickNanos.add(value);
             }
         }
-        lastSeenTick = serverTick;
         long max = 0;
         long sum = 0;
         int count = 0;
