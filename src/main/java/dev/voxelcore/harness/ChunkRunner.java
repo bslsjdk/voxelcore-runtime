@@ -50,10 +50,16 @@ public final class ChunkRunner {
     private static Method getPendingTasks;
     private static Method getTickTimes;
     private static Method getTickCount;
+    private static Method getChunkNow;
     private static Constructor<?> chunkPosCtor;
 
     private static Object cache;
     private static final ArrayDeque<long[]> active = new ArrayDeque<>();
+    private static final ArrayDeque<long[]> pending = new ArrayDeque<>();
+    private static final List<Long> readyNanos = new ArrayList<>();
+    private static long readyChunks;
+    private static long startedNanos;
+    private static long lastReadyCount;
     private static long ticks;
     private static long moves;
     private static int spiralX;
@@ -92,10 +98,14 @@ public final class ChunkRunner {
                     return;
                 }
             }
+            if (startedNanos == 0) {
+                startedNanos = System.nanoTime();
+            }
             ticks++;
             if (ticks % moveIntervalTicks == 0) {
                 advance();
             }
+            pollReady();
             if (ticks % telemetryIntervalTicks == 0) {
                 report(server);
             }
@@ -210,6 +220,7 @@ public final class ChunkRunner {
         getPendingTasks = cacheClass.getMethod("getPendingTasksCount");
         getTickTimes = server.getClass().getMethod("getTickTimesNanos");
         getTickCount = server.getClass().getMethod("getTickCount");
+        getChunkNow = cacheClass.getMethod("getChunkNow", int.class, int.class);
         System.out.println(PREFIX + "attached cache=" + cacheClass.getSimpleName());
         return true;
     }
@@ -219,11 +230,38 @@ public final class ChunkRunner {
         addTicket.invoke(cache, ticketType,
                 chunkPosCtor.newInstance((int) chunk[0], (int) chunk[1]), radius);
         active.addLast(chunk);
+        pending.addLast(new long[]{chunk[0], chunk[1], System.nanoTime(), 0});
         moves++;
         while (active.size() > keep) {
             long[] old = active.removeFirst();
             removeTicket.invoke(cache, ticketType,
                     chunkPosCtor.newInstance((int) old[0], (int) old[1]), radius);
+            pending.removeIf(trace -> trace[0] == old[0] && trace[1] == old[1]);
+        }
+    }
+
+    /**
+     * Records when a ticket's centre chunk reaches FULL status.
+     *
+     * <p>Server tick time only covers work done on the main thread. Chunk
+     * generation and loading run on worker threads, so tick percentiles alone
+     * cannot tell whether a change made chunk loading faster. This polls the
+     * vanilla {@code getChunkNow} (main thread only) for every ticket still in
+     * flight and stores the wall-clock latency from ticket to FULL chunk.</p>
+     */
+    private static void pollReady() throws Exception {
+        if (pending.isEmpty()) {
+            return;
+        }
+        java.util.Iterator<long[]> it = pending.iterator();
+        while (it.hasNext()) {
+            long[] trace = it.next();
+            Object chunk = getChunkNow.invoke(cache, (int) trace[0], (int) trace[1]);
+            if (chunk != null) {
+                readyNanos.add(System.nanoTime() - trace[2]);
+                readyChunks++;
+                it.remove();
+            }
         }
     }
 
@@ -258,10 +296,18 @@ public final class ChunkRunner {
         double p95 = percentile(sorted, 95) / 1e6;
         double p99 = percentile(sorted, 99) / 1e6;
         double max = sorted.get(sorted.size() - 1) / 1e6;
+        List<Long> ready = new ArrayList<>(readyNanos);
+        java.util.Collections.sort(ready);
+        double readyP50 = ready.isEmpty() ? 0 : percentile(ready, 50) / 1e6;
+        double readyP95 = ready.isEmpty() ? 0 : percentile(ready, 95) / 1e6;
+        double wall = startedNanos == 0 ? 0 : (System.nanoTime() - startedNanos) / 1e9;
+        double perSec = wall == 0 ? 0 : readyChunks / wall;
         String line = String.format(Locale.ROOT,
                 PREFIX + "VOXELCORE_RUNNER_SUMMARY ticks=%d moves=%d samples=%d "
-                        + "p50=%.2f p95=%.2f p99=%.2f max=%.2f",
-                ticks, moves, sorted.size(), p50, p95, p99, max);
+                        + "p50=%.2f p95=%.2f p99=%.2f max=%.2f "
+                        + "chunksReady=%d readyPerSec=%.2f readyP50ms=%.1f readyP95ms=%.1f wallSeconds=%.1f",
+                ticks, moves, sorted.size(), p50, p95, p99, max,
+                readyChunks, perSec, readyP50, readyP95, wall);
         System.out.println(line);
         if (log != null) {
             log.println(line);
@@ -306,10 +352,14 @@ public final class ChunkRunner {
         Runtime rt = Runtime.getRuntime();
         long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
         long maxMb = rt.maxMemory() / (1024 * 1024);
+        long readyDelta = readyChunks - lastReadyCount;
+        lastReadyCount = readyChunks;
+        double readyPerSec = readyDelta / (telemetryIntervalTicks / 20.0);
         String line = String.format(Locale.ROOT,
                 "ticks=%d moves=%d chunks=%d pending=%d avgTickMs=%.2f "
-                        + "maxTickMs=%.2f usedMb=%d maxMb=%d",
-                ticks, moves, chunks, pending, avgMs, maxMs, usedMb, maxMb);
+                        + "maxTickMs=%.2f usedMb=%d maxMb=%d ready=%d readyPerSec=%.2f",
+                ticks, moves, chunks, pending, avgMs, maxMs, usedMb, maxMb,
+                readyChunks, readyPerSec);
         System.out.println(PREFIX + line);
         if (log != null) {
             log.println(line);
