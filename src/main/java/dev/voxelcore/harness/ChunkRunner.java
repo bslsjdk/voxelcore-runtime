@@ -341,17 +341,38 @@ public final class ChunkRunner {
         if (!batchStarted) {
             batchStarted = true;
             batchStartNanos = System.nanoTime();
-            // Offset far from spawn so none of the batch is already loaded by
-            // the spawn tickets; every chunk in the batch is real new terrain.
+            // Pick an origin where none of the batch is already loaded. A
+            // previous run of the same JVM (or a warm world) can leave chunks
+            // behind, and a batch that hits loaded chunks reports a fake
+            // sub-millisecond completion time.
+            int originX = 256;
+            int originZ = 256;
+            int alreadyLoaded = 0;
+            for (int attempt = 0; attempt < 64; attempt++) {
+                alreadyLoaded = 0;
+                for (int i = 0; i < batchSize; i++) {
+                    int cx = originX + i % 32;
+                    int cz = originZ + i / 32;
+                    if (getChunkNow.invoke(cache, cx, cz) != null) {
+                        alreadyLoaded++;
+                    }
+                }
+                if (alreadyLoaded == 0) {
+                    break;
+                }
+                originX += 64;
+            }
             for (int i = 0; i < batchSize; i++) {
-                int cx = 256 + i % 32;
-                int cz = 256 + i / 32;
+                int cx = originX + i % 32;
+                int cz = originZ + i / 32;
                 addTicket.invoke(cache, ticketType,
                         chunkPosCtor.newInstance(cx, cz), 0);
                 batchPending.add(new long[]{cx, cz});
             }
             System.out.println(PREFIX + "batch queued=" + batchSize
-                    + " origin=256,256 shape=32-wide strip radius=0");
+                    + " origin=" + originX + "," + originZ
+                    + " shape=32-wide strip radius=0 preloadedAtStart="
+                    + alreadyLoaded);
         }
         java.util.Iterator<long[]> it = batchPending.iterator();
         while (it.hasNext()) {
