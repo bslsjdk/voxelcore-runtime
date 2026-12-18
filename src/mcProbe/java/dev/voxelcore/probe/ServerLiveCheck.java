@@ -113,14 +113,14 @@ public final class ServerLiveCheck {
         Files.createDirectories(profile.getParent());
         Files.deleteIfExists(profile);
         Files.writeString(runDir.resolve("eula.txt"), "eula=true\n");
-        String levelType = System.getProperty("voxelcore.live.levelType", "minecraft:flat");
+        String levelType = System.getProperty("voxelcore.live.levelType", "minecraft:normal");
         System.out.println("VOXELCORE_LIVE_PROPS levelType=" + levelType
-                + " structures=" + System.getProperty("voxelcore.live.structures", "false")
+                + " structures=" + System.getProperty("voxelcore.live.structures", "true")
                 + " xmx=" + System.getProperty("voxelcore.live.xmx", "1G"));
         Files.writeString(runDir.resolve("server.properties"), String.join("\n",
                 "online-mode=false",
                 "level-type=" + levelType,
-                "generate-structures=" + System.getProperty("voxelcore.live.structures", "false"),
+                "generate-structures=" + System.getProperty("voxelcore.live.structures", "true"),
                 "view-distance=4",
                 "simulation-distance=4",
                 "spawn-protection=0",
@@ -300,7 +300,7 @@ public final class ServerLiveCheck {
                     "no JFR profile was written to " + profile);
         }
 
-        if (Boolean.getBoolean("voxelcore.live.assertWorldGen")) {
+        if (Boolean.parseBoolean(System.getProperty("voxelcore.live.assertWorldGen", "true"))) {
             // A reused world directory keeps its old level.dat generator, so a
             // level-type change silently does nothing. Assert the generator
             // that actually ran by counting generator frames in the window.
